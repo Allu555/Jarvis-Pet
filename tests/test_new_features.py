@@ -374,5 +374,74 @@ class WindowPerchTests(unittest.TestCase):
         self.assertIsInstance(surfaces, list)
 
 
+class DownloadTrackerTests(unittest.TestCase):
+    def setUp(self):
+        import tempfile
+        from download_watcher import DownloadTracker
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        self.now = [100.0]
+        self.tracker = DownloadTracker(self.dir, clock=lambda: self.now[0])
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def _write(self, name, size):
+        with open(os.path.join(self.dir, name), "wb") as f:
+            f.write(b"x" * size)
+
+    def _poll(self, dt=1.0):
+        self.now[0] += dt
+        return [(e.kind, e.name) for e in self.tracker.poll()]
+
+    def test_existing_files_are_not_announced(self):
+        self._write("old.zip", 10)
+        self.assertEqual(self._poll(), [])
+        self.assertEqual(self._poll(), [])
+
+    def test_chrome_flow_unconfirmed_rename_then_complete(self):
+        self._poll()
+        self._write("Unconfirmed 123.crdownload", 1000)
+        self.assertEqual(self._poll(), [("started", "Preparing download…")])
+        os.rename(os.path.join(self.dir, "Unconfirmed 123.crdownload"),
+                  os.path.join(self.dir, "movie.mp4.crdownload"))
+        self._write("movie.mp4.crdownload", 50_000)
+        self.assertEqual(self._poll(), [], "rename must not look like a new download")
+        dl = list(self.tracker.active.values())[0]
+        self.assertEqual(dl.display_name, "movie.mp4")
+        self.assertGreater(dl.speed, 0)
+        os.rename(os.path.join(self.dir, "movie.mp4.crdownload"), os.path.join(self.dir, "movie.mp4"))
+        self.assertEqual(self._poll(), [("completed", "movie.mp4")])
+        self.assertEqual(self.tracker.active, {})
+        self.assertEqual(self._poll(), [], "completion announced once")
+
+    def test_firefox_flow(self):
+        self._poll()
+        self._write("doc.pdf", 0)
+        self._write("doc.pdf.part", 500)
+        self.assertEqual(self._poll(), [("started", "doc.pdf")])
+        os.remove(os.path.join(self.dir, "doc.pdf.part"))
+        self._write("doc.pdf", 900)
+        self.assertEqual(self._poll(), [("completed", "doc.pdf")])
+
+    def test_cancelled_download(self):
+        self._poll()
+        self._write("big.iso.crdownload", 10)
+        self._poll()
+        os.remove(os.path.join(self.dir, "big.iso.crdownload"))
+        self.assertEqual(self._poll(), [("cancelled", "big.iso")])
+
+    def test_tiny_download_between_polls(self):
+        self._poll()
+        self._write("photo.jpg", 2048)
+        self.assertEqual(self._poll(), [("completed", "photo.jpg")])
+
+    def test_format_bytes(self):
+        from download_watcher import format_bytes
+        self.assertEqual(format_bytes(512), "512 B")
+        self.assertEqual(format_bytes(1536), "1.5 KB")
+        self.assertEqual(format_bytes(5 * 1024 ** 3), "5.0 GB")
+
+
 if __name__ == "__main__":
     unittest.main()

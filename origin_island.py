@@ -258,6 +258,7 @@ from media_service import MediaService, MediaInfo
 from weather_service import WeatherService, WeatherInfo
 from bluetooth_service import BluetoothService, BluetoothInfo
 from phone_drop_service import PhoneDropService
+from island_downloads import DownloadActivityMixin
 try:
     from youtube_video_service import youtube_video_service
 except Exception:
@@ -1113,7 +1114,7 @@ class WindowsNotificationWatcher(QThread):
         self._running = False
 
 
-class OriginIsland(QWidget):
+class OriginIsland(DownloadActivityMixin, QWidget):
     """
     OriginOS & Apple Dynamic Island Widget for Desktop.
     Features live music equalizer/controls, real-time weather & precision digital clock,
@@ -1132,6 +1133,7 @@ class OriginIsland(QWidget):
     STATE_CLIPBOARD = "clipboard"
     STATE_TOOLS = "tools"
     STATE_NOTIFICATION = "notification"
+    STATE_DOWNLOAD = "download"
 
     # Size configurations
     SIZES = {
@@ -1146,6 +1148,7 @@ class OriginIsland(QWidget):
         STATE_CLIPBOARD: (400, 150),
         STATE_TOOLS: (420, 192),
         STATE_NOTIFICATION: (420, 80),
+        STATE_DOWNLOAD: (420, 80),
     }
 
     def __init__(self, settings=None, parent=None):
@@ -1477,6 +1480,9 @@ class OriginIsland(QWidget):
         self._notification_dismiss_timer = QTimer(self)
         self._notification_dismiss_timer.setSingleShot(True)
         self._notification_dismiss_timer.timeout.connect(self._auto_dismiss_notification)
+
+        # Live Activity: browser downloads (see island_downloads.py)
+        self._init_download_activity()
 
         self._notif_watcher: Optional[WindowsNotificationWatcher] = None
         try:
@@ -3070,6 +3076,7 @@ class OriginIsland(QWidget):
             or bool(self._pet_particles)
             or abs(self._pet_bounce_vel) > 0.05
             or (self._state == self.STATE_MUSIC and getattr(self, "_music_show_video", False))
+            or self._dl_needs_anim()
         )
 
         if needs_high_fps:
@@ -3129,7 +3136,8 @@ class OriginIsland(QWidget):
     def switch_state(self, new_state: str):
         if new_state in self.SIZES:
             self._wake_timer()
-            if new_state != self.STATE_COMPACT:
+            # Transient cards (notifications, downloads) are not "tabs" to reopen
+            if new_state not in (self.STATE_COMPACT, self.STATE_NOTIFICATION, self.STATE_DOWNLOAD):
                 self._last_expanded_tab = new_state
             else:
                 # When collapsing to compact, ensure theater mode is reset for clean next open
@@ -4256,6 +4264,9 @@ class OriginIsland(QWidget):
                 return "notif_open"
             elif w - 38 <= pos.x() <= w - 10 and (h - 36) // 2 <= pos.y() <= (h + 36) // 2:
                 return "notif_dismiss"
+
+        elif self._state == self.STATE_DOWNLOAD:
+            return self._dl_button_at(pos)
 
         return None
 
@@ -5503,6 +5514,10 @@ class OriginIsland(QWidget):
                 self._notification_dismiss_timer.stop()
                 self._activate_notification_app()
                 self.switch_state(self.STATE_COMPACT)
+                return True
+
+        elif self._state == self.STATE_DOWNLOAD:
+            if self._dl_handle_click(pos):
                 return True
 
         return False
@@ -8154,6 +8169,7 @@ class OriginIsland(QWidget):
                 painter.save()
                 self._paint_compact(painter, theme, w, h)
                 painter.restore()
+                self._paint_download_compact_overlay(painter, w, h)
             else:
                 painter.save()
                 self._paint_tab_body(painter, self._state, theme, w, h)
@@ -8917,6 +8933,8 @@ class OriginIsland(QWidget):
             self._paint_tools(p, theme, w, h)
         elif tab == self.STATE_NOTIFICATION:
             self._paint_notification(p, theme, w, h)
+        elif tab == self.STATE_DOWNLOAD:
+            self._paint_download(p, theme, w, h)
 
     def _paint_notification(self, p: QPainter, theme: dict, w: int, h: int):
         """Renders Windows toast notification with sleek AMOLED dark styling and 1-click actions."""
