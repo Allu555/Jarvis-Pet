@@ -7306,9 +7306,6 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
         if getattr(self, "_phone_qr_visible", False) and self._state != self.STATE_COMPACT:
             self._draw_phone_qr_overlay(painter, w, h)
 
-        # 9b. Phase 1 Compact Widgets (privacy dots, active timer ring)
-        if self._state == self.STATE_COMPACT and hasattr(self, "_paint_compact_widgets"):
-            self._paint_compact_widgets(painter, w, h)
 
         painter.restore()   # content inset
 

@@ -589,28 +589,6 @@ class TodayMixin:
             p.setPen(pen)
             p.drawArc(QRectF(rx - rad, cy - rad, rad * 2, rad * 2), 90 * 16,
                       -int(360 * 16 * max(0.002, 1.0 - self._focus.progress())))
-        elif self._pet_status and getattr(self, "_compact_idle_mode", "eyes") == "eyes":
-            st = self._pet_status
-            hov = 1.0 if self._is_hovered else 0.0
-            a = int(120 + 120 * hov)
-            p.setFont(QFont("Segoe UI", 7, QFont.Weight.Bold))
-            p.setPen(QColor(255, 255, 255, a))
-            p.drawText(QRectF(18, cy - 8, 40, 16), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                       f"Lv {st['level']}")
-            # three tiny need meters: food · energy · joy
-            cols = (QColor(255, 159, 67), QColor(255, 214, 10), QColor(255, 105, 180))
-            vals = (st["fullness"], st["energy"], st["happiness"])
-            for i, (c, v) in enumerate(zip(cols, vals)):
-                x = w - 44 + i * 9
-                track = QRectF(x, cy - 6, 4, 12)
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(255, 255, 255, int(25 + 20 * hov)))
-                p.drawRoundedRect(track, 2, 2)
-                fill_h = max(1.5, 12 * max(0.0, min(100.0, v)) / 100.0)
-                low = v < 25
-                pulse = 0.6 + 0.4 * math.sin(time.monotonic() * 5) if low else 1.0
-                p.setBrush(QColor(c.red(), c.green(), c.blue(), int(a * pulse)))
-                p.drawRoundedRect(QRectF(x, cy + 6 - fill_h, 4, fill_h), 2, 2)
         p.restore()
 
     # ── tab icon ─────────────────────────────────────────────────────────────
