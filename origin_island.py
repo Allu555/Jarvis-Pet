@@ -1509,6 +1509,7 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
         try:
             self._notif_watcher = WindowsNotificationWatcher(self)
             self._notif_watcher.notification_received.connect(self.show_notification)
+            self._notif_watcher.notification_received.connect(self._ingest_watched_notification)
             self._notif_watcher.start()
         except Exception as _e:
             print(f"[OriginIsland] Warning starting WindowsNotificationWatcher: {_e}")
@@ -2164,6 +2165,16 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
         # 6-second auto-dismiss back to compact pill
         self._notification_dismiss_timer.start(6000)
 
+    def _ingest_watched_notification(self, app_name: str, title: str, body: str):
+        """M4: feed every toast into the notification stack, call card and ETA tracker."""
+        if not hasattr(self, "ingest_notification"):
+            return
+        self._notif_seq = getattr(self, "_notif_seq", 0) + 1
+        try:
+            self.ingest_notification(str(self._notif_seq), app_name or "", title or "", body or "")
+        except Exception:
+            pass
+
     def _auto_dismiss_notification(self):
         if self._state == self.STATE_NOTIFICATION:
             self.switch_state(self.STATE_COMPACT)
@@ -2350,6 +2361,9 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
                 self._compact_lyric_last_idx = active_idx
                 self._compact_lyric_ticker_x = 0.0
                 self._compact_lyric_pause = 1.0
+            if active_idx != getattr(self, "_lyrics_active_idx", -1) and getattr(self, "_karaoke_enabled", False):
+                self._lyrics_active_idx = active_idx
+                self._sync_karaoke_overlay()
             self._lyrics_active_idx = active_idx
             target_scroll = -float(active_idx * 26.0)
             self._lyrics_scroll_y += (target_scroll - self._lyrics_scroll_y) * min(1.0, dt * 8.0)
@@ -2680,6 +2694,8 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
         else:
             target_col = QColor(240, 181, 166)
 
+        if hasattr(self, "album_glow_colors") and is_genuine:
+            self.album_glow_colors(target_col)
         if not hasattr(self, "_dynamic_accent_color") or not self._dynamic_accent_color.isValid():
             self._dynamic_accent_color = target_col
         col_blend = min(1.0, dt * 8.5)
@@ -2733,6 +2749,8 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
                 # Snappy responsive attack jump on kick, silky liquid decay
                 lerp_speed = (dt * 26.0) if target > self._eq_bars[i] else (dt * 12.0)
                 self._eq_bars[i] += (target - self._eq_bars[i]) * min(1.0, lerp_speed)
+            if hasattr(self, "_feed_visualizer"):
+                self._feed_visualizer(self._eq_bars, transient_kick)
         else:
             for i in range(len(self._eq_bars)):
                 self._eq_bars[i] += (0.08 - self._eq_bars[i]) * min(1.0, dt * 8.0)
@@ -2997,6 +3015,8 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
                     # Only trigger if user is not actively dragging island internal volume slider
                     if getattr(self, "_active_slider", None) != "volume":
                         self.show_system_hud("volume", val=int(round(cur_vol)))
+                        if hasattr(self, "suppress_native_osd"):
+                            self.suppress_native_osd()
             except Exception:
                 pass
 
@@ -3174,6 +3194,8 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
             self._indicator_w_vel = 0.0
 
     def switch_state(self, new_state: str):
+        if hasattr(self, "_tick_visuals"):
+            QTimer.singleShot(0, self._tick_visuals)
         if new_state in self.SIZES:
             self._wake_timer()
             # Transient cards (notifications, downloads) are not "tabs" to reopen
@@ -3566,6 +3588,8 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
             self._clipboard_word_count = len(text.split())
 
         clean = text[:500].strip()
+        if hasattr(self, "record_clipboard_text"):
+            self.record_clipboard_text(text[:2000])
 
         # 1. History Reel (stored as clean lightweight strings)
         if clean:
@@ -4539,6 +4563,8 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
 
         # If compact mode, hover activates cute smiling eyes & paw print sheen
         if self._state == self.STATE_COMPACT:
+            if self._hovered_btn != "compact_pill" and hasattr(self, "on_hover_button_changed"):
+                self.on_hover_button_changed("compact_pill")
             self._hovered_btn = "compact_pill"
             self.setCursor(Qt.CursorShape.PointingHandCursor)
             self.update()
@@ -4547,6 +4573,8 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
         hovered = self._get_button_at(pos)
         if hovered != self._hovered_btn:
             self._hovered_btn = hovered
+            if hasattr(self, "on_hover_button_changed"):
+                self.on_hover_button_changed(hovered)
             if hovered and hovered not in self._btn_hover_anim:
                 self._btn_hover_anim[hovered] = 0.0
             self.update()
@@ -4683,6 +4711,13 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
                     # Clicking album art on the left expands full music player
                     self.switch_state(self.STATE_MUSIC)
                     return
+                # Live activity showing: left ring cycles activities, right flank cycles idle modes
+                if self._has_live_activity():
+                    if pos.x() <= 54 and self.cycle_live_activity():
+                        return
+                    if pos.x() <= 54 or pos.x() >= w - 54:
+                        self.cycle_compact_idle_mode()
+                        return
                 # Clicking flanks cycles compact status modes (Eyes 🐾 -> Network ⚡ -> Weather ⛅ -> Vitals 💻)
                 if pos.x() <= 54 or pos.x() >= w - 54 or getattr(self, "_compact_idle_mode", "eyes") != "eyes":
                     self.cycle_compact_idle_mode()
@@ -4695,7 +4730,7 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
             if self._state == self.STATE_MUSIC:
                 w = self._content_w()
                 if pos.x() >= w - 82 and 22 <= pos.y() <= 68:
-                    self.cycle_wave_style()
+                    (self.cycle_visualizer_style() if QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier else self.cycle_wave_style())
                     return
 
             # 2. Check button click areas in expanded modes
@@ -4739,6 +4774,8 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
             self.cycle_theme()
         elif key == Qt.Key.Key_V:
             self._start_voice_recording()
+        elif key == Qt.Key.Key_K and hasattr(self, "toggle_karaoke_mode"):
+            self.toggle_karaoke_mode()
         elif key == Qt.Key.Key_Escape:
             if self._state != self.STATE_COMPACT:
                 self.switch_state(self.STATE_COMPACT)
@@ -5021,7 +5058,7 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
 
                 # Wave Style Switcher Button at (cx - 108, ctrl_y)
                 if (pos.x() - (cx - 108)) ** 2 + (pos.y() - ctrl_y) ** 2 <= 22 ** 2:
-                    self.cycle_wave_style()
+                    (self.cycle_visualizer_style() if QApplication.keyboardModifiers() & Qt.KeyboardModifier.ShiftModifier else self.cycle_wave_style())
                     return True
 
                 # Prev Button (cx - 55, ctrl_y)
@@ -5036,7 +5073,7 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
 
                 # Next Button (cx + 55, ctrl_y)
                 if (pos.x() - (cx + 55)) ** 2 + (pos.y() - ctrl_y) ** 2 <= 24 ** 2:
-                    self._media.next_track()
+                    self.next_or_queue_menu()
                     return True
 
                 # Lyrics toggle button (cx + 108, ctrl_y)
@@ -5110,7 +5147,7 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
 
             # Next Button (cx + 48, ctrl_y)
             if (pos.x() - (cx + 48)) ** 2 + (pos.y() - ctrl_y) ** 2 <= 20 ** 2:
-                self._media.next_track()
+                self.next_or_queue_menu()
                 return True
 
             # Video box click (cycles crop or restores minimized YouTube) OR Album Art toggles lyrics view!
@@ -6544,6 +6581,8 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
 
     def _draw_player_equalizer(self, p: QPainter, x: float, y: float, w: float, h: float, color: QColor):
         """Draws the 6 vertical bouncing equalizer bars matching user screenshot, synced to audio beats and flow."""
+        if hasattr(self, "paint_visualizer_eq") and self.paint_visualizer_eq(p, x, y, w, h, color):
+            return
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
@@ -7060,7 +7099,7 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
         theme["text_secondary"] = QColor(160, 160, 165)
 
         w, h = self.width(), self.height()
-        radius = self._corner_radius
+        radius = self._skin_radius(self._corner_radius) if hasattr(self, "_skin_radius") else self._corner_radius
         is_music_active = is_genuine_music
         beat = self._ambient_beat_energy
         c_pri = self._ambient_color_current
@@ -7153,6 +7192,10 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
 
             painter.restore()
 
+        # 2c. #10 Album-art ambient glow (dominant + vibrant, 400 ms crossfade on track change)
+        if is_genuine_music and self._state == self.STATE_MUSIC and hasattr(self, "paint_album_glow"):
+            self.paint_album_glow(painter, path, w, h)
+
         # 3. Inner Gloss Highlight (Top curved sheen clipped cleanly to notch path)
         gloss_grad = QLinearGradient(0, 0, 0, h * 0.45)
         gloss_grad.setColorAt(0.0, QColor(255, 255, 255, 40))
@@ -7167,6 +7210,10 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
 
         # 4b. Dual-Side Cascading RGB Edge Drop Waves (Encapsulated)
         self._draw_rgb_edge_waves(painter, w, h, radius, is_flush_notch)
+
+        # 4c. #23 Skin overlay (glass / neon / pixel / pet palette)
+        if hasattr(self, "_paint_skin_overlay"):
+            self._paint_skin_overlay(painter, path, w, h)
 
 
         # 5. Render Specific State Content with OriginOS Fluid Morph & Cross-Fade (Expanding & Collapsing)
@@ -7338,6 +7385,14 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
         if not text:
             return
         self._chat_input.clear()
+        if hasattr(self, "run_quick_command") and not text.startswith(">"):
+            try:
+                if self.run_quick_command(text):
+                    return
+            except Exception:
+                pass
+        if text.startswith(">"):
+            text = text[1:].strip()
         self._run_assistant_task(text)
 
     def _run_assistant_task(self, query: str):
@@ -8516,8 +8571,15 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
             self._is_jarvis_talking = False
             self._assistant_status = "Ready"
 
+        # 0.25 Urgent live activity (incoming call) beats everything else
+        live_top = self.activity_manager.top() if self._has_live_activity() else None
+        if live_top is not None and live_top.priority >= 90:
+            self._paint_live_activity_compact(p, theme, w, h)
+            return
+
         is_music = self._is_genuine_music_playing()
-        is_speech = (self._is_jarvis_talking or getattr(self, "_is_voice_listening", False) or 
+        is_speech = (self._is_jarvis_talking or getattr(self, "_is_voice_listening", False) or
+                     (hasattr(self, "voice_wave") and self.voice_wave.is_active()) or 
                      (time.monotonic() - getattr(self, "_jarvis_speech_time", 0.0) < 2.5 and not is_music))
 
         # 0.5. JARVIS Live Speech & Interaction in Notch
@@ -8529,6 +8591,10 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
         # Strictly NEVER show it for opening other applications like File Explorer or IDEs!
         if is_music:
             self._paint_compact_song(p, theme, w, h)
+            return
+
+        # 1.5 Live Activities (timers, deadlines, deliveries, prayer) replace idle faces
+        if live_top is not None and self._paint_live_activity_compact(p, theme, w, h):
             return
 
         # 2. Idle Modes (Living Pet Eyes, Live Network Speedometer, Mini Weather, Hardware Vitals)
@@ -8775,7 +8841,8 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
         bx0 = right_cx - total_w / 2.0
         by_mid = h / 2.0
 
-        for i in range(4):
+        _real_wave = hasattr(self, "paint_voice_waveform") and self.paint_voice_waveform(p, QRectF(right_cx - 16, by_mid - 9, 32, 18))
+        for i in range(0 if _real_wave else 4):
             bar_pct = 0.25 + 0.70 * (math.sin(self._anim_time * (15.0 + i * 4.5) + i * 1.2) * 0.5 + 0.5)
             bar_h = max(3.0, 16.0 * bar_pct)
             bx = bx0 + i * (bar_w + gap)
@@ -9375,6 +9442,8 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
         p.restore()
 
     def _draw_compact_network(self, p: QPainter, theme: dict, w: int, h: int):
+        if hasattr(self, "_paint_net_sparkline"):
+            self._paint_net_sparkline(p, QRectF(18, h * 0.55, w - 36, h * 0.32), QColor(52, 199, 89))
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         cx, cy = w // 2, h // 2
@@ -10077,6 +10146,9 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
             p.setFont(QFont(["Segoe UI", "sans-serif"], 7.5, QFont.Weight.Normal))
             p.setPen(QColor(135, 125, 125, 180))
             p.drawText(QRect(meta_x, 90, meta_w, 15), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, f"Playing from {app_name}")
+            # #9 Visualizer strip (Shift+click the wave button to change style)
+            if hasattr(self, "paint_visualizer_eq") and self._last_media_info and self._last_media_info.is_playing:
+                self.paint_visualizer_eq(p, w - 86.0, 88.0, 56.0, 18.0, peach_color)
 
             bar_y = 124
             ctrl_y = 164

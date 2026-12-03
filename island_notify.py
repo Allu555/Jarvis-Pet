@@ -84,14 +84,20 @@ class CallActivity(Activity):
     """High-priority Live Activity for an active/incoming call."""
 
     def __init__(self, caller: str) -> None:
-        super().__init__(id="call:active", priority=100, title=caller, subtitle="Incoming call")
+        # Ringing lasts ~45s; never leave a stale call card stuck in the pill.
+        super().__init__(id="call:active", priority=100, title=caller, subtitle="Incoming",
+                         expires_at=time.monotonic() + 45.0)
 
-    def compact_paint(self, painter: QPainter, rect: QRectF) -> None:
-        painter.save()
-        painter.setPen(QColor(48, 209, 88))
-        painter.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
-        painter.drawText(rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, f"📞 {self.title[:10]}")
-        painter.restore()
+    icon = "call"
+
+    def accent_rgb(self) -> tuple:
+        return (48, 209, 88)
+
+    def value_text(self) -> str:
+        return "Calling"
+
+    def pulsing(self) -> bool:
+        return True
 
 
 # ── #5 Delivery / Ride ETA Tracker ───────────────────────────────────────────
@@ -138,6 +144,18 @@ class DeliveryActivity(Activity):
     def remaining_minutes(self, now_epoch: Optional[float] = None) -> int:
         t = time.time() if now_epoch is None else now_epoch
         return max(0, int(round((self.end_epoch - t) / 60.0)))
+
+    icon = "delivery"
+
+    def accent_rgb(self) -> tuple:
+        return (100, 210, 255)
+
+    def progress_value(self) -> Optional[float]:
+        return self.progress()
+
+    def value_text(self) -> str:
+        m = self.remaining_minutes()
+        return f"{m}m" if m > 0 else "Arriving"
 
 
 # ── #26 Live Voice Waveform State ────────────────────────────────────────────

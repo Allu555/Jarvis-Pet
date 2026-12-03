@@ -265,16 +265,27 @@ class ProductivityMixin:
             formatted = str(int(math_val)) if math_val == int(math_val) else str(math_val)
             return "math", f"= {formatted}"
 
-        # Named timer (e.g. "tea 3m")
-        if hasattr(self, "start_named_timer"):
+        # Named timer (e.g. "tea 3m") — only short phrases, so sentences go to JARVIS
+        low = text.lower()
+        if low.startswith("timer "):
+            text = text[6:].strip()
+        if hasattr(self, "start_named_timer") and len(text.split()) <= 4:
             t = self.start_named_timer(text)
             if t is not None:
                 return "timer", f"Timer '{t.label}' started"
 
-        # App launch via Start Menu .lnk
+        # App launch via Start Menu .lnk: "open spotify" (fuzzy) or an exact app name
+        app_query = None
+        for prefix in ("open ", "launch ", "start ", "run "):
+            if low.startswith(prefix):
+                app_query = text[len(prefix):].strip()
+                break
         if self._start_menu_apps is None:
             self._start_menu_apps = index_start_menu_apps()
-        hit = fuzzy_match_app(text, self._start_menu_apps)
+        if app_query is not None:
+            hit = fuzzy_match_app(app_query, self._start_menu_apps)
+        else:
+            hit = (low, self._start_menu_apps[low]) if low in self._start_menu_apps else None
         if hit is not None:
             name, path = hit
             try:
@@ -284,3 +295,49 @@ class ProductivityMixin:
                 pass
 
         return "jarvis", text
+
+    # ── #16 Screenshot card / #17 clipboard history hooks ───────────────────
+
+    def _poll_screenshot_card(self) -> None:
+        try:
+            new_shot = self.screenshot_watcher.poll()
+        except Exception:
+            new_shot = None
+        if new_shot is None:
+            return
+        self._latest_screenshot = new_shot
+        if hasattr(self, "show_notification"):
+            self.show_notification("Screenshot", "Screenshot saved", new_shot.name, url=new_shot.as_uri())
+
+    def record_clipboard_text(self, text: str) -> None:
+        """Feed the 20-item, password-filtered clipboard history (#17)."""
+        try:
+            self.clipboard_history.add(text)
+        except Exception:
+            pass
+
+    def run_quick_command(self, raw_text: str) -> bool:
+        """Handle command-bar input locally. Returns True if handled (not sent to JARVIS)."""
+        text = (raw_text or "").strip()
+        if not text:
+            return True
+        # "pizza 25m" with a delivery keyword -> ETA activity
+        low = text.lower()
+        if hasattr(self, "add_manual_delivery") and any(k in low for k in ("pizza", "food", "order", "delivery", "uber", "ride", "cab")):
+            if self.add_manual_delivery(text) is not None:
+                self._quick_command_feedback(f"Tracking '{text}'")
+                return True
+        kind, msg = self.route_quick_command(text)
+        if kind == "jarvis":
+            return False
+        self._quick_command_feedback(msg)
+        return True
+
+    def _quick_command_feedback(self, msg: str) -> None:
+        if hasattr(self, "_assistant_reply"):
+            self._assistant_status = "Ready"
+            self._assistant_reply = msg
+            self._assistant_typewriter_idx = 0
+        if hasattr(self, "_wake_timer"):
+            self._wake_timer()
+        self.update()

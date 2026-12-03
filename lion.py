@@ -195,16 +195,27 @@ class LionWindow(QWidget):
         if self._paused:
             return
 
-        cursor_pos = QCursor.pos()
-        self._move.update(
-            delta,
-            cursor_x=cursor_pos.x(),
-            cursor_y=cursor_pos.y(),
-            pet_size=self._pet_size,
-        )
+        # Island #21: perched pet sits on the pill's top edge instead of walking
+        perch = None
+        if self._island and self._island.isVisible() and hasattr(self._island, "perch_anchor"):
+            perch = self._island.perch_anchor(self._pet_size)
+        if perch is not None and self._move.state != PetState.DRAG:
+            self._move.set_position(perch[0], perch[1], self._pet_size)
+            if self._move.state not in (PetState.SIT, PetState.HAPPY):
+                self._move.trigger_action("sit")
+            self._move._state_until = time.monotonic() + 0.6
+        else:
+            perch = None
+            cursor_pos = QCursor.pos()
+            self._move.update(
+                delta,
+                cursor_x=cursor_pos.x(),
+                cursor_y=cursor_pos.y(),
+                pet_size=self._pet_size,
+            )
 
-        # Update island follower anchor if primary pet
-        if self._island and self._island.isVisible():
+        # Update island follower anchor if primary pet (not while perched on it)
+        if perch is None and self._island and self._island.isVisible():
             self._island.set_pet_anchor(self._move.x, self._move.y, self._pet_size)
 
         # 1. Real-time typing detection -> Working mode
@@ -384,6 +395,15 @@ class LionWindow(QWidget):
                 self._move.end_drag(self._pet_size)
                 anim_name = STATE_TO_ANIM.get(self._move.state, "idle")
                 self._anim.set_state(anim_name)
+            elif self._is_mouse_down and self._island is not None and getattr(self._island, "pet_is_perched", lambda: False)():
+                # Click on a perched pet: hop down to the desktop
+                self._is_mouse_down = False
+                self._island.set_pet_perched(False)
+                self._move.start_drag(self._move.x, self._move.y + 4)
+                self._move.end_drag(self._pet_size)
+                self._move.trigger_happy()
+                self._bubble.show_message("Wheee! 🪂", self._move.x, self._move.y, self._pet_size, duration=2.0)
+                return
             elif self._is_mouse_down:
                 # ── 5-Click detection for follow toggle ──
                 self._click_timestamps.append(now)
@@ -494,6 +514,14 @@ class LionWindow(QWidget):
                 self._say("Nailed the landing! 🤸", 2.5)
 
     def _on_jarvis_event(self, event: str, text: str):
+        # Island #26: high-rate mic level stream, never touches the pet itself
+        if event == "mic_rms":
+            if self._island is not None and hasattr(self._island, "on_jarvis_voice_rms"):
+                try:
+                    self._island.on_jarvis_voice_rms("listening", float(text or 0))
+                except ValueError:
+                    pass
+            return
         # Island cards work even while the pet itself is paused
         if self._island is not None:
             if event == "confirm":
@@ -566,6 +594,13 @@ class LionWindow(QWidget):
             self._move.hold_action("happy", 1.5)
             self._handle_care_events(self._care.reward(4, happiness=3))
             self._say("✅ One down!", 2.0)
+        elif kind == "timer_done" and primary:
+            self._move.hold_action("jump", 1.5)
+            self._say(f"⏰ {text or 'Timer'} is done!", 3.5)
+        elif kind == "sports_highlight":
+            self._move.hold_action("jump" if self.is_secondary else "happy", 2.5)
+            if primary:
+                self._say(f"🎉 {text}", 4.0)
         elif kind == "calendar_soon" and primary:
             self._move.hold_action("idea", 2.5)
             self._say(f"⏰ {text} starts soon!", 4.0)
@@ -775,6 +810,9 @@ class LionWindow(QWidget):
             island_toggle_act.toggled.connect(self._toggle_island)
             island_menu.addAction(island_toggle_act)
 
+            island_menu.addSeparator()
+
+            self._add_island_extras_menu(island_menu)
             island_menu.addSeparator()
 
             island_themes_menu = island_menu.addMenu("Island Theme 🎨")
@@ -1103,6 +1141,50 @@ class LionWindow(QWidget):
         island_alive = self._island and self._island.isVisible()
         if not remaining and not island_alive:
             QApplication.quit()
+
+    def _add_island_extras_menu(self, island_menu):
+        """Skins, visualizer, pet perch and multi-monitor options (roadmap #9, #21, #23, #25)."""
+        isl = self._island
+        if isl is None or not hasattr(isl, "set_skin"):
+            return
+        skin_menu = island_menu.addMenu("Island Skin ✨")
+        for label, key in (("Default", "default"), ("Glass (acrylic)", "glass"), ("Neon glow", "neon"),
+                           ("Pixel", "pixel"), ("Pet colours", "pet")):
+            act = QAction(label, self)
+            act.setCheckable(True)
+            act.setChecked(isl.active_skin == key)
+            act.triggered.connect(lambda _=False, k=key: isl.set_skin(k))
+            skin_menu.addAction(act)
+
+        viz_menu = island_menu.addMenu("Music Visualizer 🎶")
+        cur = isl.visualizer_style()
+        for key in isl.VIZ_STYLES:
+            act = QAction(isl.VIZ_NAMES[key], self)
+            act.setCheckable(True)
+            act.setChecked(cur == key)
+            act.triggered.connect(lambda _=False, k=key: isl.set_visualizer_style(k))
+            viz_menu.addAction(act)
+
+        mon_menu = island_menu.addMenu("Island on Monitors 🖥️")
+        cur_mode = isl._visual_cfg("monitors", "mode", "primary")
+        for label, key in (("Primary only", "primary"), ("All monitors", "all")):
+            act = QAction(label, self)
+            act.setCheckable(True)
+            act.setChecked(cur_mode == key)
+            act.triggered.connect(lambda _=False, k=key: isl.set_monitor_mode(k))
+            mon_menu.addAction(act)
+
+        perch = QAction("Pet Sits on the Island 🪑", self)
+        perch.setCheckable(True)
+        perch.setChecked(isl.pet_is_perched())
+        perch.toggled.connect(lambda on: isl.set_pet_perched(bool(on)))
+        island_menu.addAction(perch)
+
+        karaoke = QAction("Karaoke Lyrics Overlay 🎤 (K)", self)
+        karaoke.setCheckable(True)
+        karaoke.setChecked(bool(getattr(isl, "_karaoke_enabled", False)))
+        karaoke.toggled.connect(lambda on: isl.toggle_karaoke_mode(bool(on)))
+        island_menu.addAction(karaoke)
 
     def _toggle_island(self, enable: bool):
         if not self._island:

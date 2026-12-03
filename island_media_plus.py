@@ -16,7 +16,7 @@ import time
 from typing import List, Optional, Tuple
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import QColor, QFont, QGuiApplication, QLinearGradient, QPainter, QPainterPath, QPen
+from PySide6.QtGui import QColor, QFont, QGuiApplication, QLinearGradient, QPainter, QPainterPath, QPen, QRadialGradient
 from PySide6.QtWidgets import QWidget
 
 
@@ -256,3 +256,130 @@ class MediaPlusMixin:
                     media.prev_track()
                     return True
         return False
+
+    # ── #9 Visualizer styles ──────────────────────────────────────────────
+
+    VIZ_STYLES = ("classic", "bars", "waveform", "pulse_dots")
+    VIZ_NAMES = {"classic": "Classic EQ", "bars": "Spectrum Bars", "waveform": "Waveform", "pulse_dots": "Pulse Dots"}
+
+    def visualizer_style(self) -> str:
+        st = getattr(self, "_settings", None)
+        try:
+            v = st.get("visualizer_style", "classic") if st else "classic"
+        except Exception:
+            v = "classic"
+        return v if v in self.VIZ_STYLES else "classic"
+
+    def set_visualizer_style(self, style: str) -> None:
+        if style not in self.VIZ_STYLES:
+            return
+        if getattr(self, "_settings", None):
+            try:
+                self._settings.set("visualizer_style", style, save_now=True)
+            except Exception:
+                pass
+        if style != "classic":
+            self._visualizer.set_style(style)
+        self._ambient_toast_time = time.monotonic()
+        self._ambient_toast_name = f"Visualizer: {self.VIZ_NAMES.get(style, style)}"
+        self.update()
+
+    def cycle_visualizer_style(self) -> None:
+        cur = self.visualizer_style()
+        nxt = self.VIZ_STYLES[(self.VIZ_STYLES.index(cur) + 1) % len(self.VIZ_STYLES)]
+        self.set_visualizer_style(nxt)
+
+    def _feed_visualizer(self, eq_bars: List[float], beat: float) -> None:
+        if self.visualizer_style() == "classic" and not self.voice_wave_active():
+            return
+        if self._visualizer.style != self.visualizer_style() and self.visualizer_style() != "classic":
+            self._visualizer.set_style(self.visualizer_style())
+        # Spread 6 EQ bands across 16 bars with neighbour interpolation for a richer spectrum
+        n = len(self._visualizer.bars)
+        src = list(eq_bars) or [0.1]
+        peaks = []
+        for i in range(n):
+            pos = i * (len(src) - 1) / max(1, n - 1)
+            lo = int(pos)
+            hi = min(len(src) - 1, lo + 1)
+            frac = pos - lo
+            peaks.append(src[lo] * (1 - frac) + src[hi] * frac)
+        self._visualizer.update_peaks(peaks, beat_pulse=beat)
+
+    def paint_visualizer_eq(self, p: QPainter, x: float, y: float, w: float, h: float, color: QColor) -> bool:
+        """Draw the selected visualizer in place of the classic EQ. Returns False for classic."""
+        if self.visualizer_style() == "classic":
+            return False
+        self._visualizer.paint(p, QRectF(x, y, w, h), color)
+        return True
+
+    # ── #10 Album-art glow (dominant + vibrant, 400 ms crossfade) ─────────
+
+    def album_glow_colors(self, dominant: QColor) -> Tuple[QColor, QColor]:
+        h, s, v, _ = dominant.getHsv()
+        vibrant = QColor.fromHsv(max(0, (h + 18) % 360) if h >= 0 else 0, min(255, int(s * 1.25) + 30), min(255, v + 50))
+        self._glow_crossfade.set_target(dominant, vibrant)
+        return self._glow_crossfade.current()
+
+    def paint_album_glow(self, p: QPainter, path, w: int, h: int, strength: float = 1.0) -> None:
+        dom, vib = self._glow_crossfade.current()
+        beat = float(getattr(self, "_ambient_beat_energy", 0.0) or 0.0)
+        p.save()
+        p.setClipPath(path)
+        for cx, cy, col, rad in ((w * 0.18, h * 0.25, dom, max(w, h) * 0.75), (w * 0.85, h * 0.95, vib, max(w, h) * 0.65)):
+            g = QRadialGradient(QPointF(cx, cy), rad)
+            c0 = QColor(col)
+            c0.setAlpha(int((46 + 30 * beat) * strength))
+            c1 = QColor(col)
+            c1.setAlpha(0)
+            g.setColorAt(0.0, c0)
+            g.setColorAt(1.0, c1)
+            p.fillPath(path, g)
+        p.restore()
+
+    # ── #26 JARVIS voice waveform ─────────────────────────────────────────
+
+    def voice_wave_active(self) -> bool:
+        vw = getattr(self, "voice_wave", None)
+        speaking = bool(getattr(self, "_is_jarvis_talking", False))
+        return speaking or (vw is not None and vw.is_active())
+
+    def paint_voice_waveform(self, p: QPainter, rect: QRectF) -> bool:
+        """Blue while listening (mic RMS), accent while JARVIS speaks (system output peaks)."""
+        vw = getattr(self, "voice_wave", None)
+        speaking = bool(getattr(self, "_is_jarvis_talking", False))
+        if speaking:
+            try:
+                from origin_island import AudioMeterService
+                master, left, right = AudioMeterService.get_peaks()
+            except Exception:
+                master = left = right = 0.0
+            t = time.monotonic()
+            levels = [min(1.0, master * (0.75 + 0.35 * math.sin(t * 9 + i))) for i in range(8)]
+            self._visualizer.update_peaks(levels)
+            col = QColor(getattr(self, "_dynamic_accent_color", QColor(0, 240, 255)))
+            if col.saturation() < 40:
+                col = QColor(0, 240, 255)
+        elif vw is not None and vw.is_active():
+            col = QColor(64, 156, 255)
+        else:
+            return False
+        prev = self._visualizer.style
+        self._visualizer.style = "bars"
+        self._visualizer.paint(p, rect, col)
+        self._visualizer.style = prev
+        return True
+
+    # ── #19 Hide the native Windows volume OSD (best effort) ─────────────
+
+    def suppress_native_osd(self) -> None:
+        cfg = getattr(self, "_widget_cfg", None)
+        if not cfg or not cfg("volume_hud", "hide_native_osd", False) or os.name != "nt":
+            return
+        try:
+            user32 = ctypes.windll.user32
+            hwnd = user32.FindWindowW("NativeHWNDHost", None)   # Win10 flyout host
+            if hwnd and user32.FindWindowExW(hwnd, None, "DirectUIHWND", None):
+                user32.ShowWindow(hwnd, 6)   # SW_MINIMIZE keeps it hidden until restart
+        except Exception:
+            pass

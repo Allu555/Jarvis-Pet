@@ -29,6 +29,24 @@ class Activity:
         t = time.monotonic() if now is None else now
         return t >= self.expires_at
 
+    # ── Shared visual API (used by the unified Live Activity pill renderer) ──
+    icon: str = ""
+
+    def accent_rgb(self) -> tuple:
+        """RGB accent colour for ring/progress."""
+        return (10, 132, 255)
+
+    def progress_value(self) -> Optional[float]:
+        """0..1 progress for the ring, or None for no ring."""
+        return None
+
+    def value_text(self) -> str:
+        """Short right-aligned value (e.g. '2:41', '12m')."""
+        return self.subtitle
+
+    def pulsing(self) -> bool:
+        return False
+
     def compact_paint(self, painter, rect) -> None:
         """Override to render compact pill indicator inside ``rect``."""
 

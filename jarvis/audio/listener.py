@@ -262,6 +262,18 @@ def transcribe(audio_bytes: bytes) -> str:
 
 # ─── VAD Recording with 300ms Pre-Roll & Endpointing ──────────────────────────
 
+_last_rms_sent = [0.0]
+
+
+def _send_mic_rms(level: float) -> None:
+    """Fire-and-forget mic level to the pet bridge; never raises."""
+    try:
+        import pet_bridge
+        pet_bridge.notify("mic_rms", f"{min(1.0, level):.3f}")
+    except Exception:
+        pass
+
+
 def _rms_to_meter(rms: float, ambient: float) -> str:
     diff = max(0.0, rms - ambient)
     scale = max(ambient * 1.5, 80.0)
@@ -396,6 +408,11 @@ def _record_until_silence(
             else:
                 if total_frames >= wait_start_limit:
                     break
+
+        # Island #26: stream normalised mic level (~12/s) to the pet's Island waveform
+        if now - _last_rms_sent[0] > 0.08:
+            _last_rms_sent[0] = now
+            _send_mic_rms(max(0.0, rms - ambient_rms) / 2500.0)
 
         if on_interim and (now - last_ui_update > 0.1):
             last_ui_update = now

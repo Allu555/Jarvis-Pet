@@ -23,8 +23,10 @@ from datetime import datetime
 from pathlib import Path
 from typing import Deque, Dict, List, Optional, Tuple
 
-from PySide6.QtCore import QRectF, Qt, QTimer
-from PySide6.QtGui import QColor, QCursor, QFont, QPainter, QPen
+import math
+from PySide6.QtCore import QPointF, QRectF, Qt, QTimer
+from PySide6.QtGui import QColor, QCursor, QFont, QFontMetrics, QPainter, QPen
+from PySide6.QtWidgets import QApplication
 
 from island_activities import Activity, ActivityManager
 from island_events import island_bus
@@ -106,25 +108,20 @@ class TimerActivity(Activity):
         )
         self.timer_item = timer_item
 
-    def compact_paint(self, painter: QPainter, rect: QRectF) -> None:
-        rem = self.timer_item.remaining()
-        prog = self.timer_item.progress()
-        painter.save()
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        ring_sz = min(14.0, rect.height() - 4.0)
-        rx = rect.left() + 2.0
-        ry = rect.center().y() - ring_sz / 2.0
-        ring_rect = QRectF(rx, ry, ring_sz, ring_sz)
-        painter.setPen(QPen(QColor(255, 255, 255, 55), 2.0))
-        painter.drawEllipse(ring_rect)
-        painter.setPen(QPen(QColor(255, 175, 64), 2.0))
-        painter.drawArc(ring_rect, 90 * 16, -int(360 * prog * 16))
+    icon = "timer"
 
-        painter.setPen(QColor(255, 210, 130))
-        painter.setFont(QFont("Segoe UI", 8, QFont.Weight.DemiBold))
-        text_rect = QRectF(rx + ring_sz + 4.0, rect.top(), max(10.0, rect.width() - ring_sz - 6.0), rect.height())
-        painter.drawText(text_rect, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, format_timer_remaining(rem))
-        painter.restore()
+    def accent_rgb(self) -> tuple:
+        rem = self.timer_item.remaining()
+        return (255, 69, 58) if rem < 10 else (255, 159, 10)
+
+    def progress_value(self) -> Optional[float]:
+        return 1.0 - self.timer_item.progress()
+
+    def value_text(self) -> str:
+        return format_timer_remaining(self.timer_item.remaining())
+
+    def pulsing(self) -> bool:
+        return self.timer_item.remaining() < 10
 
 
 class TimerManager:
@@ -285,6 +282,30 @@ class DeadlineManager:
         return min(upcoming, key=lambda d: d.due_epoch) if upcoming else None
 
 
+class DeadlineActivity(Activity):
+    """Live Activity for the next deadline once it is within 3 days."""
+
+    icon = "deadline"
+
+    def __init__(self, item: DeadlineItem) -> None:
+        super().__init__(id="deadline:next", priority=60, title=item.title)
+        self.item = item
+
+    def accent_rgb(self) -> tuple:
+        c = urgency_qcolor(deadline_urgency(self.item.remaining()))
+        return (c.red(), c.green(), c.blue())
+
+    def progress_value(self) -> Optional[float]:
+        # Ring drains across the final 3 days.
+        return max(0.0, min(1.0, self.item.remaining() / (3 * 86400.0)))
+
+    def value_text(self) -> str:
+        return format_countdown(self.item.remaining())
+
+    def pulsing(self) -> bool:
+        return deadline_urgency(self.item.remaining()) == "pulsing"
+
+
 # ── #7 Network Monitor (Ping + Sparkline + Wi-Fi drop) ───────────────────────
 
 def measure_tcp_latency_ms(host: str = "1.1.1.1", port: int = 443, timeout: float = 1.5) -> Optional[float]:
@@ -314,9 +335,12 @@ class NetworkMonitorService:
 
     def poll_async(self) -> None:
         def _on_done(ms: Optional[float]) -> None:
+            was_online = self.online
             dropped = self.record(ms)
             if dropped:
-                island_bus().emit("network_dropped", {"online": False})
+                island_bus().emit("network_dropped", "offline")
+            elif not was_online and self.online:
+                island_bus().emit("network_restored", f"{int(ms or 0)} ms")
 
         shared_fetch().fetch_async(
             "netmon:ping",
@@ -436,6 +460,10 @@ class WidgetsMixin:
         self.netmon = NetworkMonitorService()
         self.privacy_watcher = PrivacyWatcher()
         self._fullscreen_hidden = False
+        self._activity_swap_offset = 0
+
+        # Network drop alert arrives through the event bus from the fetch worker.
+        island_bus().event.connect(self._on_widget_bus_event)
 
         self._widget_timer = QTimer(self)
         self._widget_timer.setInterval(1000)
@@ -444,9 +472,13 @@ class WidgetsMixin:
         self._widget_tick_count = 0
 
     def _widget_cfg(self, name: str, key: str = "enabled", default=True):
-        if not getattr(self, "_settings", None):
+        settings = getattr(self, "_settings", None)
+        if not settings:
             return default
-        widgets = self._settings.get("island_widgets", {}) or {}
+        try:
+            widgets = settings.get("island_widgets", {}) or {}
+        except Exception:
+            return default
         section = widgets.get(name, {}) or {}
         return section.get(key, default)
 
@@ -457,30 +489,77 @@ class WidgetsMixin:
             self.update()
         return item
 
+    def _widget_notify(self, app: str, title: str, body: str) -> None:
+        if hasattr(self, "show_notification"):
+            try:
+                self.show_notification(app, title, body, force=True)
+            except Exception:
+                pass
+
+    def _on_widget_bus_event(self, kind: str, text: str) -> None:
+        if kind == "network_dropped":
+            self._widget_notify("Network", "Connection lost", "Wi-Fi or internet dropped")
+        elif kind == "network_restored":
+            self._widget_notify("Network", "Back online", text or "Connection restored")
+
     def _tick_widgets(self) -> None:
         self._widget_tick_count += 1
+        n = self._widget_tick_count
 
         # #3 Named timers
         if self._widget_cfg("timers", "enabled", True):
             for done in self.timer_manager.pop_finished():
                 self.activity_manager.remove(f"timer:{done.id}")
-                island_bus().emit("timer_done", {"label": done.label})
+                island_bus().emit("timer_done", done.label)
+                self._widget_notify("Timer", f"{done.label} is done", "Time's up!")
+                try:
+                    QApplication.beep()
+                except Exception:
+                    pass
             for t in self.timer_manager.timers:
                 if self.activity_manager.get(f"timer:{t.id}") is None:
                     self.activity_manager.register(TimerActivity(t))
 
-        # #18 Privacy dots (every 2s)
-        if self._widget_tick_count % 2 == 0 and self._widget_cfg("privacy_dots", "enabled", True):
+        # #6 Deadlines: reload file every minute, surface within 3 days
+        if self._widget_cfg("deadlines", "enabled", True):
+            refresh = int(self._widget_cfg("deadlines", "refresh_sec", 60) or 60)
+            if n % max(5, refresh) == 1:
+                self.deadline_manager.load()
+            nxt = self.deadline_manager.next_deadline()
+            if nxt is not None and nxt.remaining() < 3 * 86400:
+                cur = self.activity_manager.get("deadline:next")
+                if cur is None or getattr(cur, "item", None) is not nxt:
+                    self.activity_manager.register(DeadlineActivity(nxt))
+            else:
+                self.activity_manager.remove("deadline:next")
+        else:
+            self.activity_manager.remove("deadline:next")
+
+        # #18 Privacy dots
+        if n % 2 == 0 and self._widget_cfg("privacy_dots", "enabled", True):
             self.privacy_watcher.poll()
 
-        # #7 Network monitor (every 5s)
-        if self._widget_tick_count % 5 == 0 and self._widget_cfg("network_monitor", "enabled", False):
-            self.netmon.poll_async()
+        # #7 Network monitor
+        if self._widget_cfg("network_monitor", "enabled", False):
+            every = int(self._widget_cfg("network_monitor", "refresh_sec", 5) or 5)
+            if n % max(2, every) == 0:
+                self.netmon.poll_async()
 
         # #24 Auto-hide in fullscreen
         if self._widget_cfg("fullscreen_autohide", "enabled", True):
             self._check_fullscreen_autohide()
 
+        # #16 Screenshot card (every 3s)
+        if n % 3 == 0 and hasattr(self, "_poll_screenshot_card"):
+            self._poll_screenshot_card()
+
+        # M5 feeds (lazy; each one off by default)
+        if hasattr(self, "_tick_feeds"):
+            self._tick_feeds(n)
+
+        self.activity_manager.prune()
+        if hasattr(self, "_tick_visuals"):
+            self._tick_visuals()
         if self.activity_manager.count() > 0 or self.privacy_watcher.mic_apps or self.privacy_watcher.cam_apps:
             self.update()
 
@@ -500,26 +579,157 @@ class WidgetsMixin:
             self._fullscreen_hidden = False
             self.show()
 
+    # ── Live Activity pill (unified look for timers, deadlines, calls, ETAs) ──
+
+    def _current_live_activity(self) -> Optional[Activity]:
+        live = self.activity_manager.live()
+        if not live:
+            return None
+        return live[self._activity_swap_offset % len(live)]
+
+    def cycle_live_activity(self) -> bool:
+        """Click on the compact pill rotates through live activities."""
+        if self.activity_manager.count() > 1:
+            self._activity_swap_offset += 1
+            self.update()
+            return True
+        return False
+
+    def _has_live_activity(self) -> bool:
+        return hasattr(self, "activity_manager") and self.activity_manager.count() > 0
+
+    def _paint_live_activity_compact(self, p: QPainter, theme: dict, w: int, h: int) -> bool:
+        act = self._current_live_activity()
+        if act is None:
+            return False
+        r, g, b = act.accent_rgb()
+        accent = QColor(r, g, b)
+        t = time.monotonic()
+        pulse = (0.5 + 0.5 * math.sin(t * 6.0)) if act.pulsing() else 1.0
+
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        cy = h / 2.0
+        ring = max(12.0, min(20.0, h - 16.0))
+        rx = 16.0
+        ring_rect = QRectF(rx, cy - ring / 2.0, ring, ring)
+
+        # Soft accent halo behind the ring
+        halo = QColor(accent)
+        halo.setAlpha(int(55 * pulse))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(halo)
+        p.drawEllipse(ring_rect.adjusted(-3, -3, 3, 3))
+
+        prog = act.progress_value()
+        track = QColor(accent)
+        track.setAlpha(60)
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        pen = QPen(track, 2.4)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        p.setPen(pen)
+        p.drawEllipse(ring_rect)
+        if prog is not None:
+            arc = QColor(accent)
+            arc.setAlpha(int(255 * (0.55 + 0.45 * pulse)))
+            pen = QPen(arc, 2.4)
+            pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+            p.setPen(pen)
+            p.drawArc(ring_rect, 90 * 16, int(360 * 16 * max(0.0, min(1.0, prog))))
+        else:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(accent)
+            p.drawEllipse(ring_rect.center(), ring * 0.22, ring * 0.22)
+
+        # Value on the right (tabular, accent coloured)
+        value = act.value_text() or ""
+        vfont = QFont("Segoe UI", 9, QFont.Weight.Bold)
+        vfont.setStyleHint(QFont.StyleHint.Monospace)
+        p.setFont(vfont)
+        fm = QFontMetrics(vfont)
+        vw = fm.horizontalAdvance(value) + 2
+        right = float(w) - 16.0
+        count = self.activity_manager.count()
+        if count > 1:
+            badge = f"+{count - 1}"
+            bfont = QFont("Segoe UI", 7, QFont.Weight.Bold)
+            bw = QFontMetrics(bfont).horizontalAdvance(badge) + 10
+            brect = QRectF(right - bw, cy - 7, bw, 14)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(255, 255, 255, 34))
+            p.drawRoundedRect(brect, 7, 7)
+            p.setFont(bfont)
+            p.setPen(QColor(255, 255, 255, 200))
+            p.drawText(brect, Qt.AlignmentFlag.AlignCenter, badge)
+            right -= bw + 6
+            p.setFont(vfont)
+        p.setPen(accent)
+        p.drawText(QRectF(right - vw, 0, vw, h), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, value)
+
+        # Title in the middle, elided
+        tx = rx + ring + 9.0
+        tw = max(10.0, right - vw - 8.0 - tx)
+        tfont = QFont("Segoe UI", 8, QFont.Weight.DemiBold)
+        p.setFont(tfont)
+        text_col = QColor(theme.get("text_primary", QColor(255, 255, 255))) if isinstance(theme, dict) else QColor(255, 255, 255)
+        p.setPen(text_col)
+        title = QFontMetrics(tfont).elidedText(act.title or "", Qt.TextElideMode.ElideRight, int(tw))
+        p.drawText(QRectF(tx, 0, tw, h), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, title)
+        p.restore()
+        return True
+
+    def _paint_net_sparkline(self, p: QPainter, rect: QRectF, color: QColor) -> None:
+        """Faint 60-point latency sparkline (#7); gaps mark offline samples."""
+        samples = list(self.netmon.history) if hasattr(self, "netmon") else []
+        vals = [s for s in samples if s is not None]
+        if len(samples) < 2 or not vals:
+            return
+        hi = max(40.0, max(vals))
+        step = rect.width() / max(1, len(samples) - 1)
+        p.save()
+        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        col = QColor(color)
+        col.setAlpha(70)
+        p.setPen(QPen(col, 1.2))
+        prev = None
+        for i, s in enumerate(samples):
+            if s is None:
+                prev = None
+                continue
+            pt = QPointF(rect.left() + i * step, rect.bottom() - (s / hi) * rect.height())
+            if prev is not None:
+                p.drawLine(prev, pt)
+            prev = pt
+        p.restore()
+
     def _paint_compact_widgets(self, painter: QPainter, w: int, h: int) -> None:
-        """Draw privacy dots and top live activity badge inside the compact pill."""
-        # #18 Privacy dots (orange = mic, green = camera)
+        """Privacy dots (#18) at the pill's right edge, with a soft glow."""
         dots: List[QColor] = []
         if self.privacy_watcher.mic_apps:
             dots.append(QColor(255, 149, 0))
         if self.privacy_watcher.cam_apps:
             dots.append(QColor(48, 209, 88))
-        if dots:
-            painter.save()
-            painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-            painter.setPen(Qt.PenStyle.NoPen)
-            dx = float(w) - 14.0
-            for col in reversed(dots):
-                painter.setBrush(col)
-                painter.drawEllipse(QRectF(dx, float(h) / 2.0 - 3.5, 7.0, 7.0))
-                dx -= 10.0
-            painter.restore()
+        if not dots:
+            return
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        cx = float(w) - 9.0
+        cy = 9.0
+        for col in dots:
+            glow = QColor(col)
+            glow.setAlpha(70)
+            painter.setBrush(glow)
+            painter.drawEllipse(QPointF(cx, cy), 4.5, 4.5)
+            painter.setBrush(col)
+            painter.drawEllipse(QPointF(cx, cy), 2.6, 2.6)
+            cx -= 9.0
+        painter.restore()
 
-        # F1 Top live activity compact render (e.g., #3 timer ring)
-        top = self.activity_manager.top()
-        if top is not None and w >= 180:
-            top.compact_paint(painter, QRectF(14.0, 4.0, 72.0, float(h) - 8.0))
+    def privacy_tooltip(self) -> str:
+        parts = []
+        if self.privacy_watcher.mic_apps:
+            parts.append("Mic: " + ", ".join(self.privacy_watcher.mic_apps[:3]))
+        if self.privacy_watcher.cam_apps:
+            parts.append("Camera: " + ", ".join(self.privacy_watcher.cam_apps[:3]))
+        return "\n".join(parts)
