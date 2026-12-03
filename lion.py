@@ -675,6 +675,15 @@ class LionWindow(QWidget):
             pet._move.surface_provider = shared_provider() if enabled else None
         self._say("Time to climb some windows! 🪟🧗" if enabled else "Staying on the ground 🐾", 2.5)
 
+    def _climb_window_now(self):
+        """Immediately leap onto an open, non-maximized window ledge."""
+        if self._move.surface_provider is None:
+            self._toggle_window_perching(True)
+        if self._move.climb_now():
+            self._say("Up I go! 🪟🧗", 2.0)
+        else:
+            self._say("Open a non-maximized window below the top edge for me to climb! 🪟", 3.5)
+
     def _toggle_smart_reactions(self, enabled: bool):
         self._settings.set("smart_reactions", enabled, save_now=True)
         self._say("Smart reactions ON 🧠✨" if enabled else "Smart reactions OFF 💤", 2.5)
@@ -943,6 +952,11 @@ class LionWindow(QWidget):
             act = QAction(label, self)
             act.triggered.connect(lambda checked=False, a=anim: self._play_custom_action(a))
             actions_menu.addAction(act)
+
+        actions_menu.addSeparator()
+        climb_now_act = QAction("Climb onto Window 🪟🧗", self)
+        climb_now_act.triggered.connect(self._climb_window_now)
+        actions_menu.addAction(climb_now_act)
 
         # Care: needs, feeding, play & level
         care = self._care

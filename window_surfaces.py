@@ -155,7 +155,7 @@ def _enum_windows():
 def _to_logical(x: float, y: float) -> Tuple[float, float]:
     """Qt6 keeps each screen's origin in native px and scales sizes by DPR."""
     try:
-        from PySide6.QtWidgets import QApplication
+        from PyQt6.QtWidgets import QApplication
         app = QApplication.instance()
         if app is None:
             return x, y

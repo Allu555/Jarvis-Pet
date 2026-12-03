@@ -91,8 +91,8 @@ DIZZY_IMPACT      = 1500.0  # impact speed that makes the pet dizzy
 
 # ── Window perching ───────────────────────────────────────────────────────────
 SURFACE_SINK    = 0.06    # fraction of pet height that overlaps the ledge (feet)
-HOP_CHANCE      = 0.12    # chance an idle pet on the floor hops onto a window
-HOP_CHANCE_PERCHED = 0.05 # chance a perched pet hops to another window
+HOP_CHANCE      = 0.30    # chance an idle/walking pet hops onto a window
+HOP_CHANCE_PERCHED = 0.08 # chance a perched pet hops to another window
 HOP_MAX_HEIGHT  = 650.0   # px
 HOP_MAX_DIST    = 700.0   # px horizontally
 HOP_OVERSHOOT   = 60.0    # apex this far above the target ledge
@@ -614,13 +614,20 @@ class MovementController:
             self._transition(PetState.WALK_RIGHT if going_left else PetState.WALK_LEFT)
         return False
 
-    def _try_hop(self) -> bool:
+    def climb_now(self) -> bool:
+        """Immediately hop onto a reachable window ledge if one exists."""
+        if self.surface_provider is None:
+            return False
+        return self._try_hop(force=True)
+
+    def _try_hop(self, force: bool = False) -> bool:
         """Maybe jump up onto a nearby window ledge (ballistic arc)."""
-        if self.follow_cursor or self.surface_provider is None:
+        if (self.follow_cursor and not force) or self.surface_provider is None:
             return False
-        chance = HOP_CHANCE_PERCHED if self._perch is not None else HOP_CHANCE
-        if random.random() > chance:
-            return False
+        if not force:
+            chance = HOP_CHANCE_PERCHED if self._perch is not None else HOP_CHANCE
+            if random.random() > chance:
+                return False
         size = self._last_pet_size
         cx = self._x + size / 2
         options = []
@@ -633,7 +640,7 @@ class MovementController:
             if not (40.0 <= height <= HOP_MAX_HEIGHT):
                 continue
             target_cx = min(max(cx, s.left + size * 0.5), s.right - size * 0.5)
-            if abs(target_cx - cx) > HOP_MAX_DIST:
+            if not force and abs(target_cx - cx) > HOP_MAX_DIST:
                 continue
             options.append((height, target_cx - cx))
         if not options:
