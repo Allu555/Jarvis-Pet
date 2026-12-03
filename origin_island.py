@@ -262,6 +262,7 @@ from island_downloads import DownloadActivityMixin
 from island_fx import IslandFxMixin
 from island_today import TodayMixin
 from island_jarvis import JarvisCardsMixin
+from island_widgets import WidgetsMixin
 from island_icons import IslandIconsMixin
 try:
     from youtube_video_service import youtube_video_service
@@ -1119,7 +1120,7 @@ class WindowsNotificationWatcher(QThread):
 
 
 class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCardsMixin,
-                   IslandIconsMixin, QWidget):
+                   WidgetsMixin, IslandIconsMixin, QWidget):
     """
     OriginOS & Apple Dynamic Island Widget for Desktop.
     Features live music equalizer/controls, real-time weather & precision digital clock,
@@ -1635,6 +1636,9 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
 
         # Check initial clipboard
         self._check_initial_clipboard()
+
+        # Phase 1 Widgets & F1 ActivityManager
+        self._init_widgets()
 
     # ── Geometry & Morphing Physics ──────────────────────────────────────────
 
@@ -7233,6 +7237,10 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
         # 9. Phone Link & Drop QR Code Modal Overlay
         if getattr(self, "_phone_qr_visible", False) and self._state != self.STATE_COMPACT:
             self._draw_phone_qr_overlay(painter, w, h)
+
+        # 9b. Phase 1 Compact Widgets (privacy dots, active timer ring)
+        if self._state == self.STATE_COMPACT and hasattr(self, "_paint_compact_widgets"):
+            self._paint_compact_widgets(painter, w, h)
 
         painter.restore()   # content inset
 

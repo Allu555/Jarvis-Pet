@@ -78,6 +78,18 @@ DEFAULTS: Dict[str, Any] = {
     "enable_edge_glow": False,
     "eq_style":         "neon_purple",
     "eq_mode":          "pill",
+    "island_widgets": {
+        "timers": {"enabled": True},
+        "deadlines": {"enabled": True, "refresh_sec": 60},
+        "network_monitor": {"enabled": False, "refresh_sec": 5},
+        "privacy_dots": {"enabled": True, "refresh_sec": 2},
+        "fullscreen_autohide": {"enabled": True},
+        "sports": {"enabled": False, "refresh_sec": 600},
+        "ticker": {"enabled": False, "refresh_sec": 300},
+        "prayer": {"enabled": False, "refresh_sec": 3600},
+        "delivery": {"enabled": False},
+        "bluetooth_battery": {"enabled": False, "refresh_sec": 60},
+    },
 }
 
 # Clean, professional, emoji-free display names
