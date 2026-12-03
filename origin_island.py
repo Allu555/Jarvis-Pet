@@ -1610,26 +1610,7 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
         self._update_chat_input_theme()
         self._chat_input.hide()
 
-        # ── Hover-reveal ✕ Close Button (top-right corner) ───────────────────
-        self._close_btn = QPushButton("✕", self)
-        self._close_btn.setFixedSize(22, 22)
-        self._close_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._close_btn.setToolTip("Close Origin Island")
-        self._close_btn.setStyleSheet(
-            "QPushButton {"
-            "  background: rgba(220,50,50,0.85);"
-            "  color: white;"
-            "  border: none;"
-            "  border-radius: 11px;"
-            "  font-size: 11px;"
-            "  font-weight: bold;"
-            "}"
-            "QPushButton:hover {"
-            "  background: rgba(255,70,70,1.0);"
-            "}"
-        )
-        self._close_btn.hide()
-        self._close_btn.clicked.connect(self._close_island)
+        self._close_reveal = 0.0   # header ✕ fades in while hovered
 
         # Render loop (OriginOS 60 FPS ultra-smooth physics, throttles to 1s when idle)
         self._timer = QTimer(self)
@@ -3119,6 +3100,11 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
 
 
 
+    def _header_close_rect(self, w: int) -> QRectF:
+        """Glass ✕ just left of the tab tray (never covers a tab)."""
+        tray_x = float(w - 22 - 8 * 24.5 - 12.0)
+        return QRectF(tray_x - 30.0, 5.0, 22.0, 22.0)
+
     def _get_tab_x(self, tab_name: str, w: int) -> int:
         """Centralized position generator for all 9 top right tabs (24.5px spacing)."""
         idx_map = {
@@ -3905,9 +3891,28 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
 
         return bg_color, border_color, scale, h_val, p_val
 
+    def _refresh_battery_status(self):
+        """Read the battery right now (Control Center battery / refresh buttons)."""
+        self._last_battery_check = time.monotonic()
+        if not HAS_PSUTIL:
+            return
+        try:
+            b = psutil.sensors_battery()
+            if b:
+                self._battery_percent = int(b.percent)
+                self._battery_plugged = bool(b.power_plugged)
+        except Exception:
+            pass
+
+    def _refresh_weather(self):
+        """Fetch fresh weather in the background (listeners update the UI)."""
+        try:
+            threading.Thread(target=self._weather._fetch_weather, daemon=True).start()
+        except Exception:
+            pass
+
     def _close_island(self):
         """Hide Origin Island; quit app only when no pets are alive either."""
-        from PyQt6.QtWidgets import QApplication
         self.hide()
         # Count visible pet windows
         pets_alive = [w for w in QApplication.topLevelWidgets()
@@ -3923,11 +3928,6 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
         if hasattr(self, "_retract_timer") and self._retract_timer.isActive():
             self._retract_timer.stop()
 
-        # Show close button (top-right corner) when user hovers the island
-        if hasattr(self, "_close_btn"):
-            self._position_close_btn()
-            self._close_btn.show()
-            self._close_btn.raise_()
 
         # When retracted: hovering over the small trigger icon immediately brings our island down!
         if getattr(self, "_is_retracted", False) or self.height() <= 16:
@@ -3945,20 +3945,10 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
             self._collapse_timer.start(1200)
         if getattr(self, "_auto_retract", True) and not self._is_genuine_music_playing() and not self._pinned:
             self._retract_timer.start(2500)
-        # Hide close button when cursor leaves
-        if hasattr(self, "_close_btn"):
-            self._close_btn.hide()
         super().leaveEvent(event)
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
-        if hasattr(self, "_close_btn"):
-            self._position_close_btn()
-
-    def _position_close_btn(self):
-        """Keep the ✕ button anchored to the top-right corner of the island."""
-        btn = self._close_btn
-        btn.move(self.width() - self._content_inset() - btn.width() - 4, 4)
 
     def dragEnterEvent(self, event: QDragEnterEvent):
         if event.mimeData().hasUrls():
@@ -4026,6 +4016,10 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
             if pos.y() <= 16 and pos.x() >= (w - 24):
                 return "compact_tuck"
             return "compact_pill"
+
+        # Header ✕ (hover-revealed, left of the tab tray)
+        if self._close_reveal > 0.3 and self._header_close_rect(w).adjusted(-3, -3, 3, 3).contains(QPointF(pos)):
+            return "island_close"
 
         # Top-left subtle collapse indicator notch and theater/maximize toggle
         if pos.y() < 28:
@@ -4612,6 +4606,9 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
             btn = self._get_button_at(pos)
             if btn == "compact_tuck":
                 self.retract()
+                return
+            if btn == "island_close":
+                self._close_island()
                 return
 
             if btn == "retracted_icon" or getattr(self, "_is_retracted", False):
@@ -11076,6 +11073,23 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
                 art_path = QPainterPath()
                 art_path.addRoundedRect(QRectF(art_rect), 14.0, 14.0)
 
+                # Ambient album-color glow: breathes while playing, swells with the beat
+                glow_c = getattr(self, "_dynamic_accent_color", None)
+                if glow_c is not None and thumb_bytes:
+                    playing = self._is_genuine_music_playing()
+                    breathe = 0.5 + 0.5 * math.sin(time.monotonic() * 2.2)
+                    beat = max(0.0, min(1.0, float(getattr(self, "_ambient_beat_energy", 0.0))))
+                    g_a = int(60 + 28 * breathe + 45 * beat) if playing else 38
+                    cx_g, cy_g = art_x + art_size / 2.0, art_y + art_size / 2.0 + 4.0
+                    glow = QRadialGradient(QPointF(cx_g, cy_g), art_size * 0.95)
+                    glow.setColorAt(0.0, QColor(glow_c.red(), glow_c.green(), glow_c.blue(), g_a))
+                    glow.setColorAt(0.55, QColor(glow_c.red(), glow_c.green(), glow_c.blue(), int(g_a * 0.35)))
+                    glow.setColorAt(1.0, QColor(glow_c.red(), glow_c.green(), glow_c.blue(), 0))
+                    p.save()
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.fillRect(QRectF(cx_g - art_size, cy_g - art_size, art_size * 2.0, art_size * 2.0), QBrush(glow))
+                    p.restore()
+
                 # Soft natural dark shadow underneath album art
                 p.save()
                 p.setPen(Qt.PenStyle.NoPen)
@@ -12886,6 +12900,35 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
         p.drawLine(QPointF(22.0, ch_y - 2.0), QPointF(27.0, ch_y + 1.8))
         p.drawLine(QPointF(27.0, ch_y + 1.8), QPointF(32.0, ch_y - 2.0))
         p.restore()
+
+        # 1b. Hover-revealed glass close control (left of the tab tray)
+        reveal = self._close_reveal
+        if reveal > 0.02 and self._state != self.STATE_COMPACT:
+            c_hover = self._btn_hover_anim.get("island_close", 0.0)
+            c_press = self._btn_press_anim.get("island_close", 0.0)
+            r = self._header_close_rect(w)
+            scale = 1.0 - 0.12 * c_press
+            cx, cy = r.center().x(), r.center().y()
+            rad = 11.0 * scale
+            p.save()
+            p.setOpacity(p.opacity() * reveal)
+            # Neutral glass disc that simply brightens on hover
+            base = QColor(255, 255, 255, int(14 + 10 * c_hover))
+            warm = QColor(255, 255, 255, int(26 * c_hover))
+            p.setPen(QPen(QColor(255, 255, 255, int(26 + 40 * c_hover)), 1.0))
+            p.setBrush(base)
+            p.drawEllipse(QPointF(cx, cy), rad, rad)
+            if c_hover > 0.01:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(warm)
+                p.drawEllipse(QPointF(cx, cy), rad, rad)
+            # Thin ✕ glyph
+            arm = 3.6 * scale
+            p.setPen(QPen(QColor(255, 255, 255, int(150 + 100 * c_hover)), 1.5,
+                          Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawLine(QPointF(cx - arm, cy - arm), QPointF(cx + arm, cy + arm))
+            p.drawLine(QPointF(cx + arm, cy - arm), QPointF(cx - arm, cy + arm))
+            p.restore()
 
         # 2. Sleek Floating Segmented Glass Tray Container around tabs
         p.save()

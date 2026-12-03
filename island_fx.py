@@ -45,7 +45,9 @@ class IslandFxMixin:
 
     def _fx_active(self) -> bool:
         """True while an effect still needs frames."""
-        return (self._fx_sheen_progress() < 1.0) or self._fx_spot_alpha > 0.01
+        reveal_target = 1.0 if self._is_hovered else 0.0
+        return ((self._fx_sheen_progress() < 1.0) or self._fx_spot_alpha > 0.01
+                or abs(getattr(self, "_close_reveal", 0.0) - reveal_target) > 0.01)
 
     # ── painting ─────────────────────────────────────────────────────────────
 
@@ -55,6 +57,12 @@ class IslandFxMixin:
         self._fx_last = now
 
         expanded = self._state != self.STATE_COMPACT and h > 60 and not getattr(self, "_is_retracted", False)
+
+        # Header ✕ reveal (painted by the tab header; eased here once per frame)
+        reveal_target = 1.0 if (expanded and self._is_hovered) else 0.0
+        self._close_reveal += (reveal_target - self._close_reveal) * min(1.0, dt * 10.0)
+        if abs(self._close_reveal - reveal_target) < 0.01:
+            self._close_reveal = reveal_target
         accent = getattr(self, "_dynamic_accent_color", QColor(255, 255, 255))
         if not self._is_genuine_music_playing():
             accent = QColor(170, 200, 255)
