@@ -5,7 +5,9 @@ Run:  python -m unittest tests.test_new_features -v
 
 import os
 import sys
+import tempfile
 import time
+from pathlib import Path
 import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -34,15 +36,19 @@ def simulate(mc: MovementController, seconds: float):
 
 
 def throw(mc: MovementController, start, dx_per_frame, dy_per_frame, frames=5):
-    """Fake a fast drag ending in a release (uses real timestamps)."""
-    x, y = start
-    mc.start_drag(x, y)
-    for _ in range(frames):
-        time.sleep(0.01)
-        x += dx_per_frame
-        y += dy_per_frame
-        mc.drag_to(x, y, SIZE)
-    mc.end_drag(SIZE)
+    """Fake a fast drag ending in a release, 10 ms per frame on a fake clock
+    (real sleeps made the flick speed depend on machine load)."""
+    from unittest import mock
+    t = [time.monotonic()]
+    with mock.patch.object(movement.time, "monotonic", lambda: t[0]):
+        x, y = start
+        mc.start_drag(x, y)
+        for _ in range(frames):
+            t[0] += 0.01
+            x += dx_per_frame
+            y += dy_per_frame
+            mc.drag_to(x, y, SIZE)
+        mc.end_drag(SIZE)
 
 
 class ThrowPhysicsTests(unittest.TestCase):
@@ -527,6 +533,171 @@ class PetCareTests(unittest.TestCase):
             self.assertEqual(again.get("goku").level, 6)
             path.write_text("{corrupt", encoding="utf-8")
             self.assertEqual(CareStore(path).get("goku").xp, 0)   # survives bad file
+
+
+class TodoStoreTests(unittest.TestCase):
+    def test_add_toggle_remove_and_order(self):
+        from todos import TodoStore
+        with tempfile.TemporaryDirectory() as d:
+            t = [1000.0]
+            st = TodoStore(Path(d) / "todos.json", clock=lambda: t[0])
+            a = st.add("  buy   milk ")
+            self.assertEqual(a["text"], "buy milk")
+            self.assertIs(st.add("Buy milk"), a)            # no duplicate open items
+            b = st.add("call mum")
+            self.assertIsNone(st.add("   "))
+            t[0] += 5
+            st.toggle(a["id"])
+            self.assertEqual([i["text"] for i in st.items()], ["call mum", "buy milk"])
+            self.assertEqual([i["text"] for i in st.open_items()], ["call mum"])
+            self.assertEqual(st.find("mum")["id"], b["id"])
+            self.assertEqual(st.clear_done(), 1)
+            self.assertTrue(st.remove(b["id"]))
+            self.assertEqual(st.items(), [])
+
+    def test_sees_changes_from_another_process(self):
+        from todos import TodoStore
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "todos.json"
+            island, jarvis = TodoStore(path), TodoStore(path)
+            island.items()
+            jarvis.add("from jarvis")
+            os.utime(path, (time.time() + 5, time.time() + 5))   # make mtime change visible
+            self.assertEqual([i["text"] for i in island.items()], ["from jarvis"])
+            path.write_text("not json", encoding="utf-8")
+            os.utime(path, (time.time() + 10, time.time() + 10))
+            self.assertEqual(island.items(), [])                # survives a bad file
+
+
+class TodoIntentTests(unittest.TestCase):
+    def test_jarvis_todo_phrases(self):
+        from brain.intent import try_fast_intent as f
+        self.assertEqual(f("Jarvis, add buy milk to my to-do list"), ("add_todo", {"text": "buy milk"}))
+        self.assertEqual(f("put call mum on my todo list"), ("add_todo", {"text": "call mum"}))
+        self.assertEqual(f("what's on my to do list"), ("list_todos", {}))
+        self.assertEqual(f("tick off call mum"), ("complete_todo", {"text": "call mum"}))
+        self.assertEqual(f("mark buy milk as done"), ("complete_todo", {"text": "buy milk"}))
+        self.assertIsNone(f("check my email"))
+
+
+class ScreenTimeTests(unittest.TestCase):
+    def test_totals_cap_and_day_rollover(self):
+        import datetime as dt
+        from screen_time import ScreenTimeTracker, friendly_app_name, format_duration
+        with tempfile.TemporaryDirectory() as d:
+            day = [dt.date(2026, 12, 1)]
+            st = ScreenTimeTracker(Path(d) / "st.json", today=lambda: day[0])
+            st.record("VS Code", 5)
+            st.record("VS Code", 500)              # capped: a long gap isn't screen time
+            st.record("Chrome", 10)
+            st.record(None, 5)
+            self.assertEqual(st.top_today(), [("VS Code", 35.0), ("Chrome", 10.0)])
+            st.save()
+            day[0] = dt.date(2026, 12, 2)
+            again = ScreenTimeTracker(Path(d) / "st.json", today=lambda: day[0])
+            self.assertEqual(again.total_today(), 0)
+            day[0] = dt.date(2026, 12, 1)
+            self.assertEqual(again.total_today(), 45.0)
+        self.assertEqual(friendly_app_name(r"C:\x\Code.exe"), "VS Code")
+        self.assertEqual(friendly_app_name("blender.exe"), "Blender")
+        self.assertIsNone(friendly_app_name("LockApp.exe"))
+        self.assertEqual(format_duration(3 * 3600 + 7 * 60), "3h 07m")
+        self.assertEqual(format_duration(30), "<1m")
+
+
+class FocusSessionTests(unittest.TestCase):
+    def test_runs_completes_once_and_counts(self):
+        from focus_session import FocusSession
+        t = [0.0]
+        f = FocusSession(clock=lambda: t[0])
+        self.assertFalse(f.active)
+        f.start(25)
+        t[0] = 60
+        self.assertTrue(f.active)
+        self.assertEqual(f.remaining_text(), "24:00")
+        self.assertAlmostEqual(f.progress(), 60 / 1500)
+        f.extend(5)
+        t[0] = 1800
+        self.assertTrue(f.poll())
+        self.assertFalse(f.poll())
+        self.assertFalse(f.active)
+        self.assertEqual((f.sessions_today, f.minutes_today), (1, 30))
+        f.start(50)
+        t[0] += 600
+        self.assertEqual(f.stop(), 10)              # cancelled: not a completed session
+        self.assertEqual(f.sessions_today, 1)
+
+
+class IcsCalendarTests(unittest.TestCase):
+    ICS = "\r\n".join([
+        "BEGIN:VCALENDAR",
+        "BEGIN:VEVENT", "UID:a", "DTSTART:20261203T090000", "DTEND:20261203T093000",
+        "SUMMARY:Stand\\, up", "LOCATION:https://meet.google.com/abc-defg-hij",
+        "BEGIN:VALARM", "TRIGGER:-PT10M", "DESCRIPTION:alarm", "END:VALARM",
+        "END:VEVENT",
+        "BEGIN:VEVENT", "UID:w", "DTSTART:20261130T140000", "DURATION:PT1H",
+        "RRULE:FREQ=WEEKLY;BYDAY=MO,TH;COUNT=4", "EXDATE:20261207T140000",
+        "SUMMARY:Gym", "DESCRIPTION:Join https://us02web.zoom.us/j/123?pwd=x for",
+        " the call", "END:VEVENT",
+        "BEGIN:VEVENT", "UID:w", "RECURRENCE-ID:20261203T140000", "DTSTART:20261203T160000",
+        "DTEND:20261203T170000", "SUMMARY:Gym (moved)", "END:VEVENT",
+        "BEGIN:VEVENT", "UID:d", "DTSTART;VALUE=DATE:20261204", "DTEND;VALUE=DATE:20261206",
+        "SUMMARY:Trip", "END:VEVENT",
+        "BEGIN:VEVENT", "UID:x", "DTSTART:20261203T120000", "STATUS:CANCELLED",
+        "SUMMARY:Gone", "END:VEVENT",
+        "BEGIN:VEVENT", "UID:old", "DTSTART:20100101T080000", "DTEND:20100101T081500",
+        "RRULE:FREQ=DAILY", "SUMMARY:Pills", "END:VEVENT",
+        "END:VCALENDAR",
+    ])
+
+    def test_parse_expand_overrides(self):
+        import datetime as dt
+        from ics_calendar import parse_ics
+        evs = parse_ics(self.ICS, dt.datetime(2026, 11, 30), dt.datetime(2026, 12, 11))
+        named = [(e.title, e.start.strftime("%m-%d %H:%M")) for e in evs if e.title != "Pills"]
+        self.assertEqual(named, [
+            ("Gym", "11-30 14:00"),
+            ("Stand, up", "12-03 09:00"),
+            ("Gym (moved)", "12-03 16:00"),
+            ("Trip", "12-04 00:00"),
+            # 12-07 excluded by EXDATE; COUNT=4 counts it, so the series ends at 12-10
+            ("Gym", "12-10 14:00"),
+        ])
+        stand = next(e for e in evs if e.title == "Stand, up")
+        self.assertEqual(stand.join_url, "https://meet.google.com/abc-defg-hij")
+        gym = next(e for e in evs if e.title == "Gym")
+        self.assertEqual(gym.join_url, "https://us02web.zoom.us/j/123?pwd=x")
+        self.assertEqual(gym.end - gym.start, dt.timedelta(hours=1))
+        trip = next(e for e in evs if e.title == "Trip")
+        self.assertTrue(trip.all_day)
+        # a daily series started in 2010 still reaches the window
+        self.assertEqual(sum(1 for e in evs if e.title == "Pills"), 11)
+
+    def test_utc_and_tzid_convert_to_local(self):
+        import datetime as dt
+        from ics_calendar import _parse_dt
+        got, all_day = _parse_dt("20261203T120000Z", {})
+        want = dt.datetime(2026, 12, 3, 12, tzinfo=dt.timezone.utc).astimezone().replace(tzinfo=None)
+        self.assertEqual((got, all_day), (want, False))
+        got, _ = _parse_dt("20260701T120000", {"TZID": "America/New_York"})
+        want = dt.datetime(2026, 7, 1, 16, tzinfo=dt.timezone.utc).astimezone().replace(tzinfo=None)
+        self.assertEqual(got, want)
+        got, _ = _parse_dt("20261203T120000", {"TZID": "India Standard Time"})   # unknown → local
+        self.assertEqual(got, dt.datetime(2026, 12, 3, 12))
+
+    def test_upcoming_and_countdown(self):
+        import datetime as dt
+        from ics_calendar import Event, upcoming, countdown_text, event_days
+        now = dt.datetime(2026, 12, 3, 8, 50)
+        e1 = Event(dt.datetime(2026, 12, 3, 9), dt.datetime(2026, 12, 3, 9, 30), "A")
+        e2 = Event(dt.datetime(2026, 12, 4, 10), dt.datetime(2026, 12, 4, 11), "B")
+        allday = Event(dt.datetime(2026, 12, 3), dt.datetime(2026, 12, 5), "T", all_day=True)
+        past = Event(dt.datetime(2026, 12, 3, 7), dt.datetime(2026, 12, 3, 8), "P")
+        self.assertEqual(upcoming([past, allday, e1, e2], now), [e1, e2])
+        self.assertEqual(countdown_text(e1, now), "in 10m")
+        self.assertEqual(countdown_text(e1, dt.datetime(2026, 12, 3, 9, 5)), "now")
+        self.assertEqual(countdown_text(e2, now), "tomorrow 10:00")
+        self.assertEqual(event_days([allday]), {dt.date(2026, 12, 3), dt.date(2026, 12, 4)})
 
 
 if __name__ == "__main__":

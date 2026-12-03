@@ -60,6 +60,15 @@ Floating interactive top-notch overlay inspired by modern mobile dynamic islands
 - **Live WASAPI Audio Visualizer**: 60 FPS real-time audio loopback frequency spectrum with adaptive theme colors.
 - **100% In-Memory Karaoke Lyrics Engine**: Real-time synchronized lyrics via LRCLIB with zero disk writes, keeping the repository clean and lightweight.
 - **Live Download Activity**: Browser downloads (Chrome, Edge, Brave, Opera, Firefox) pop a live card in the Island with file name, size and speed, a progress shimmer rides along the bottom of the compact pill, and a "Download complete" card offers 1-click **Open ↗** and **Show in folder 📁**. No browser extension needed.
+- **Today Tab ✅**: One card for your day:
+  - **Focus**: start a 25 or 50 minute session. It turns on Do Not Disturb, so notification and download cards wait until you finish. A countdown ring sits in the compact notch, and you get a summary when the session ends.
+  - **Screen time**: shows the apps you used most today. Time only counts while you're active.
+  - **To-do list**: shared with JARVIS ("add call mum to my to-do list", "tick off call mum").
+- **Calendar Events 📅**: Paste your calendar's private iCal (.ics) link from Google, Outlook or Apple by clicking the pill in the Calendar tab.
+  - The pill counts down to the next event, and days with events get a dot.
+  - Five minutes before an event, a card pops up with a 1-click **Join** for Meet, Zoom or Teams.
+  - The link is stored only in `%APPDATA%\PixelPet\calendar.json`.
+- **Pet Status in the Notch**: The idle notch shows your pet's level and three small need meters (food, energy, joy). The notch eyes get sleepy when your pet is tired.
 - **Windows Notification Hub**: Native WinRT `UserNotificationListener` integration intercepting live toast alerts (WhatsApp, Discord, Telegram, Google Calendar, Outlook) with animated pill expansions in the Island top-notch, glowing brand accents, and 1-click Quick Open `[ ↗ ]` & Dismiss `[ ✕ ]` actions.
 - **Phone Link Wireless Trackpad & Presentation Remote**: Multi-touch smartphone trackpad with cursor tracking, tap-to-click, 2-finger scroll, tactile click pads, and slide presentation clicker (Next `▶`, Prev `◀`, Start `F5`, Blackout `B`, Exit `Esc`).
 - **Control Center & HUD**: Live battery percentage, weather updates, pomodoro focus timer, and quick tool shortcuts.

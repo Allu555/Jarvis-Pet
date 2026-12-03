@@ -575,6 +575,29 @@ TOOL_SCHEMAS: list[dict] = [
         },
     },
     {
+        "name": "add_todo",
+        "description": "Add an item to the user's to-do list (shown on the Origin Island 'Today' card).",
+        "input_schema": {
+            "type": "object",
+            "properties": {"text": {"type": "string", "description": "The task, e.g. 'call mum'."}},
+            "required": ["text"],
+        },
+    },
+    {
+        "name": "list_todos",
+        "description": "Read out the open items on the user's to-do list.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "complete_todo",
+        "description": "Mark a to-do item as done, matched by its text.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"text": {"type": "string", "description": "Words from the task to tick off."}},
+            "required": ["text"],
+        },
+    },
+    {
         "name": "system_info",
         "description": "Get detailed system information including CPU, RAM, disk usage, and running processes.",
         "input_schema": {
@@ -856,6 +879,9 @@ def dispatch_tool(
                 chosen = pick_and_set_wallpaper()
                 return f"Wallpaper updated to {chosen}." if chosen else "Wallpaper selection cancelled."
 
+        if tool_name in ("add_todo", "list_todos", "complete_todo"):
+            return _todo_tool(tool_name, tool_input)
+
         if tool_name == "remember_fact":
             memory.add_fact(tool_input["fact"])
             return f"Remembered: {tool_input['fact']}"
@@ -865,6 +891,42 @@ def dispatch_tool(
     except Exception as e:
         logger.error(f"Tool '{tool_name}' raised: {e}", exc_info=True)
         return f"Error in {tool_name}: {e}"
+
+
+# ─── To-do list (shared JSON store with the Origin Island) ─────────────────────
+
+def _todo_store():
+    import os
+    import sys
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    if root not in sys.path:
+        sys.path.append(root)
+    from todos import todo_store
+    return todo_store()
+
+
+def _todo_tool(tool_name: str, tool_input: dict) -> str:
+    store = _todo_store()
+    if tool_name == "add_todo":
+        item = store.add(tool_input.get("text", ""))
+        if not item:
+            return "What should I add to the list, sir?"
+        n = len(store.open_items())
+        return f"Added '{item['text']}' to your to-do list. That's {n} open item{'s' if n != 1 else ''}."
+    if tool_name == "list_todos":
+        items = store.open_items()
+        if not items:
+            return "Your to-do list is clear, sir."
+        names = [i["text"] for i in items[:6]]
+        more = f", and {len(items) - 6} more" if len(items) > 6 else ""
+        return f"You have {len(items)} open: " + "; ".join(names) + more + "."
+    item = store.find(tool_input.get("text", ""))
+    if not item:
+        return f"I couldn't find '{tool_input.get('text', '')}' on your to-do list."
+    if item.get("done"):
+        return f"'{item['text']}' is already done."
+    store.complete(item["id"])
+    return f"Ticked off '{item['text']}'. Nice work."
 
 
 # ─── Write-document helper ────────────────────────────────────────────────────

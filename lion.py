@@ -540,6 +540,12 @@ class LionWindow(QWidget):
                               user_active=user_active)
         self._handle_care_events(events)
         care_store().maybe_save()
+        if self._island is not None:
+            try:
+                self._island.set_pet_status(self._settings.selected_pet, care.level, care.fullness,
+                                            care.energy, care.happiness, sleeping=(state == PetState.SLEEP))
+            except Exception:
+                pass
 
         # Mood nudges the pet's behaviour while it's just hanging around
         if self._paused or self._jarvis_busy or state != PetState.IDLE:

@@ -137,6 +137,19 @@ def try_fast_intent(command: str) -> tuple[str, dict] | None:
         end_desc = m_drag.group(2).strip(" .!?")
         return ("drag_with_description", {"start_description": start_desc, "end_description": end_desc})
 
+    # ── 6e2. To-do list (shared with the Origin Island "Today" card) ─────────
+    _todo = r"(?:to[\s-]?do(?:s|\s+list)?|task\s+list)"
+    m_todo = re.search(r"^(?:add|put)\s+(.+?)\s+(?:to|on(?:to)?)\s+(?:my\s+|the\s+)?" + _todo + r"$", c_lower)
+    if m_todo:
+        return ("add_todo", {"text": m_todo.group(1).strip(" .!?")})
+    if re.search(r"^(?:what(?:'s|\s+is)\s+on|read|show|list|check)\s+(?:me\s+)?(?:my\s+|the\s+)?" + _todo + r"$", c_lower) \
+            or re.fullmatch(r"(?:my\s+)?" + _todo, c_lower):
+        return ("list_todos", {})
+    m_done = re.search(r"^(?:tick|check|cross)\s+off\s+(?:the\s+)?(.+?)(?:\s+(?:on|from)\s+(?:my\s+|the\s+)?" + _todo + r")?$", c_lower)         or re.search(r"^(?:mark|tick|check|cross)\s+(?:the\s+)?(.+?)\s+(?:as\s+)?(?:done|complete[d]?|off)"
+                     r"(?:\s+(?:on|from)\s+(?:my\s+|the\s+)?" + _todo + r")?$", c_lower)
+    if m_done:
+        return ("complete_todo", {"text": m_done.group(1).strip(" .!?")})
+
     # ── 6f. Reminders ─────────────────────────────────────────────────────────
     m_rem = re.search(r'remind\s+me\s+(?:in\s+)?(\d+)\s*([a-z]+)?\s+(?:to|that|about)\s+(.+)', c_lower)
     if not m_rem:

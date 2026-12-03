@@ -260,6 +260,7 @@ from bluetooth_service import BluetoothService, BluetoothInfo
 from phone_drop_service import PhoneDropService
 from island_downloads import DownloadActivityMixin
 from island_fx import IslandFxMixin
+from island_today import TodayMixin
 try:
     from youtube_video_service import youtube_video_service
 except Exception:
@@ -1115,7 +1116,7 @@ class WindowsNotificationWatcher(QThread):
         self._running = False
 
 
-class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
+class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, QWidget):
     """
     OriginOS & Apple Dynamic Island Widget for Desktop.
     Features live music equalizer/controls, real-time weather & precision digital clock,
@@ -1135,6 +1136,7 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
     STATE_TOOLS = "tools"
     STATE_NOTIFICATION = "notification"
     STATE_DOWNLOAD = "download"
+    STATE_TODAY = "today"
 
     # Size configurations
     SIZES = {
@@ -1150,6 +1152,7 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
         STATE_TOOLS: (420, 192),
         STATE_NOTIFICATION: (420, 80),
         STATE_DOWNLOAD: (420, 80),
+        STATE_TODAY: (420, 212),
     }
 
     def __init__(self, settings=None, parent=None):
@@ -1487,6 +1490,7 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
 
         # Polish effects: unveil sheen, cursor spotlight (see island_fx.py)
         self._init_fx()
+        self._init_today()
 
         self._notif_watcher: Optional[WindowsNotificationWatcher] = None
         try:
@@ -2119,12 +2123,16 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
             self._settings.weather_location = loc
             self._settings.save()
 
-    def show_notification(self, app_name: str, title: str, body: str):
+    def show_notification(self, app_name: str, title: str, body: str, url: str = "", force: bool = False):
         """Presents a Windows toast notification as a sleek animated Dynamic Island expansion."""
+        if self._focus_dnd() and not force:
+            self._focus.suppressed += 1          # Focus mode: hold it back
+            return
         self._current_notification = {
             "app_name": app_name or "Notification",
             "title": title or "",
             "body": body or "",
+            "url": url or "",
             "time": time.time(),
         }
         self._wake_timer()
@@ -2139,6 +2147,10 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
     def _activate_notification_app(self):
         """Brings the notification sender app to foreground focus."""
         if not self._current_notification:
+            return
+        if self._current_notification.get("url"):
+            import webbrowser
+            webbrowser.open(self._current_notification["url"])
             return
         app_name = self._current_notification.get("app_name", "").lower()
         if not app_name:
@@ -3030,6 +3042,8 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
         if self._is_jarvis_talking or (time.monotonic() - getattr(self, "_jarvis_speech_time", 0.0) < 3.5):
             self._jarvis_compact_ticker_x += dt * 38.0
 
+        self._today_update_widgets()
+
         # Update JARVIS Chat Input Box placement and visibility
         if self._state == self.STATE_ASSISTANT and self._morph_progress > 0.85:
             w, h = self._content_w(), self.height()
@@ -3102,12 +3116,13 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
 
     def _header_close_rect(self, w: int) -> QRectF:
         """Glass ✕ just left of the tab tray (never covers a tab)."""
-        tray_x = float(w - 22 - 8 * 24.5 - 12.0)
+        tray_x = float(w - 22 - 9 * 24.5 - 12.0)
         return QRectF(tray_x - 30.0, 5.0, 22.0, 22.0)
 
     def _get_tab_x(self, tab_name: str, w: int) -> int:
-        """Centralized position generator for all 9 top right tabs (24.5px spacing)."""
+        """Centralized position generator for all 10 top right tabs (24.5px spacing)."""
         idx_map = {
+            "today": 9,
             "assistant": 8,
             "music": 7,
             "weather": 6,
@@ -4030,7 +4045,7 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
 
         # Tabs at top-right (active across all 9 tabs)
         if pos.y() < 30:
-            for tab_id in ["assistant", "music", "weather", "control", "calendar", "shelf", "map", "clipboard", "tools"]:
+            for tab_id in ["today", "assistant", "music", "weather", "control", "calendar", "shelf", "map", "clipboard", "tools"]:
                 tx = self._get_tab_x(tab_id, w)
                 if tx - 12 <= pos.x() <= tx + 14:
                     return f"tab_{tab_id}"
@@ -4177,21 +4192,12 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
                     return "ctrl_slider_brightness"
 
         elif self._state == self.STATE_CALENDAR:
-            if 88 <= pos.y() <= 116:
-                if 238 <= pos.x() <= 312:
-                    return "pomo_start_pause"
-                elif 320 <= pos.x() <= 390:
-                    return "pomo_reset"
-            elif 126 <= pos.y() <= 154:
-                if 238 <= pos.x() <= 312:
-                    return "pomo_preset_5"
-                elif 320 <= pos.x() <= 390:
-                    return "pomo_preset_15"
-            elif 162 <= pos.y() <= 190:
-                if 238 <= pos.x() <= 312:
-                    return "pomo_preset_25"
-                elif 320 <= pos.x() <= 390:
-                    return "pomo_preset_50"
+            if 16 <= pos.x() <= 40 and 32 <= pos.y() <= 58:
+                return "cal_prev"
+            if 100 <= pos.x() <= 130 and 32 <= pos.y() <= 58:
+                return "cal_next"
+            if 16 <= pos.x() <= 130 and 136 <= pos.y() <= 170:
+                return "cal_pill"
 
         elif self._state == self.STATE_MAP:
             if self._map_view_mode == "panoramic":
@@ -4273,6 +4279,9 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
 
         elif self._state == self.STATE_DOWNLOAD:
             return self._dl_button_at(pos)
+
+        elif self._state == self.STATE_TODAY:
+            return self._today_button_at(pos, w)
 
         return None
 
@@ -4403,7 +4412,8 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
                 self.STATE_SHELF,
                 self.STATE_MAP,
                 self.STATE_CLIPBOARD,
-                self.STATE_TOOLS
+                self.STATE_TOOLS,
+                self.STATE_TODAY,
             ]
             try:
                 cur_idx = states.index(self._state)
@@ -4746,7 +4756,7 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
                 return True
 
             # C. 9-Tab Switcher at top right (robust hit targets tx ± 13px)
-            for tab_id in ["assistant", "music", "weather", "control", "calendar", "shelf", "map", "clipboard", "tools"]:
+            for tab_id in ["today", "assistant", "music", "weather", "control", "calendar", "shelf", "map", "clipboard", "tools"]:
                 tx = self._get_tab_x(tab_id, w)
                 if (tx - 13) <= pos.x() <= (tx + 13):
                     if self._state == tab_id:
@@ -4757,7 +4767,7 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
                     return True
 
         # 2. Vertical page navigation dots on the right edge (only below header, y > 35)
-        if pos.y() > 35 and pos.x() >= w - 24 and (h // 2 - 45) <= pos.y() <= (h // 2 + 45):
+        if self._state != self.STATE_TODAY and pos.y() > 35 and pos.x() >= w - 24 and (h // 2 - 45) <= pos.y() <= (h // 2 + 45):
             cy = h // 2
             dot_spacing = 11.5
             total_pages = 5
@@ -4787,9 +4797,12 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
                 self._cal_month_offset = getattr(self, "_cal_month_offset", 0) + 1
                 self.update()
                 return True
-            # Today capsule click: resets to current month!
+            # Capsule: back to this month, or join / connect the calendar
             if 16 <= pos.x() <= 130 and 136 <= pos.y() <= 170:
-                self._cal_month_offset = 0
+                if getattr(self, "_cal_month_offset", 0) != 0:
+                    self._cal_month_offset = 0
+                else:
+                    self._cal_pill_clicked()
                 self.update()
                 return True
 
@@ -4960,64 +4973,6 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
                     self._set_brightness(ratio * 100.0)
                     return True
 
-        elif self._state == self.STATE_CALENDAR:
-            # Pomodoro Controls
-            if 88 <= pos.y() <= 116:
-                if 238 <= pos.x() <= 312:
-                    self._pomo_is_running = not self._pomo_is_running
-                    self._ambient_toast_time = time.monotonic()
-                    self._ambient_toast_name = "Focus Timer: Running ▶" if self._pomo_is_running else "Focus Timer: Paused ⏸"
-                    self.update()
-
-
-                    return True
-                elif 320 <= pos.x() <= 390:
-                    self._pomo_is_running = False
-                    self._pomo_time_left_sec = self._pomo_preset * 60.0
-                    self._ambient_toast_time = time.monotonic()
-                    self._ambient_toast_name = f"Focus Timer: Reset ({self._pomo_preset}m) 🔄"
-                    self.update()
-
-
-                    return True
-            elif 126 <= pos.y() <= 154:
-                if 238 <= pos.x() <= 312:
-                    self._pomo_preset = 5
-                    self._pomo_time_left_sec = 5 * 60.0
-                    self._ambient_toast_time = time.monotonic()
-                    self._ambient_toast_name = "Preset: 5m Focus ⏱️"
-                    self.update()
-
-
-                    return True
-                elif 320 <= pos.x() <= 390:
-                    self._pomo_preset = 15
-                    self._pomo_time_left_sec = 15 * 60.0
-                    self._ambient_toast_time = time.monotonic()
-                    self._ambient_toast_name = "Preset: 15m Focus ⏱️"
-                    self.update()
-
-
-                    return True
-            elif 162 <= pos.y() <= 190:
-                if 238 <= pos.x() <= 312:
-                    self._pomo_preset = 25
-                    self._pomo_time_left_sec = 25 * 60.0
-                    self._ambient_toast_time = time.monotonic()
-                    self._ambient_toast_name = "Preset: 25m Focus ⏱️"
-                    self.update()
-
-
-                    return True
-                elif 320 <= pos.x() <= 390:
-                    self._pomo_preset = 50
-                    self._pomo_time_left_sec = 50 * 60.0
-                    self._ambient_toast_time = time.monotonic()
-                    self._ambient_toast_name = "Preset: 50m Focus ⏱️"
-                    self.update()
-
-
-                    return True
 
         if self._state == self.STATE_MUSIC:
             if getattr(self, "_is_theater_mode", False) or w >= 540 or h >= 260:
@@ -5525,6 +5480,10 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
 
         elif self._state == self.STATE_DOWNLOAD:
             if self._dl_handle_click(pos):
+                return True
+
+        elif self._state == self.STATE_TODAY:
+            if self._today_handle_click(pos):
                 return True
 
         return False
@@ -8985,6 +8944,8 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
             self._paint_notification(p, theme, w, h)
         elif tab == self.STATE_DOWNLOAD:
             self._paint_download(p, theme, w, h)
+        elif tab == self.STATE_TODAY:
+            self._paint_today(p, theme, w, h)
 
     def _paint_notification(self, p: QPainter, theme: dict, w: int, h: int):
         """Renders Windows toast notification with sleek AMOLED dark styling and 1-click actions."""
@@ -9399,10 +9360,14 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
         p.drawRoundedRect(card_rect, 14, 14)
 
         # Top row: [ ◀ ] Month Year [ ▶ ]
-        p.setFont(QFont("Segoe UI", 9.5, QFont.Weight.Bold))
-        p.setPen(accent)
         m_str = disp_date.strftime("%B")
         y_str = str(disp_year)
+        # Long month names ("September 2026") shrink to stay clear of the arrows
+        title_font = QFont("Segoe UI", 9.5, QFont.Weight.Bold)
+        while QFontMetrics(title_font).horizontalAdvance(f"{m_str} {y_str}") > 72 and title_font.pointSizeF() > 6.5:
+            title_font.setPointSizeF(title_font.pointSizeF() - 0.5)
+        p.setFont(title_font)
+        p.setPen(accent)
         p.drawText(QRectF(16, 40, 114, 18), Qt.AlignmentFlag.AlignCenter, f"{m_str} {y_str}")
 
         # Interactive Arrow indicators ◀ and ▶
@@ -9424,14 +9389,21 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
         p.setPen(QColor(180, 175, 175))
         p.drawText(QRectF(16, 118, 114, 16), Qt.AlignmentFlag.AlignCenter, day_name)
 
-        # Bottom Agenda / Focus Capsule
-        agenda_rect = QRectF(26, 142, 94, 22)
+        # Bottom Agenda Capsule: next event countdown / connect / back to today
+        agenda_rect = QRectF(22, 142, 102, 22)
+        pill_hov = self._btn_hover_anim.get("cal_pill", 0.0)
         p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(255, 255, 255, 18))
+        p.setBrush(QColor(255, 255, 255, int(18 + 22 * pill_hov)))
         p.drawRoundedRect(agenda_rect, 6, 6)
-        p.setFont(QFont("Segoe UI", 7.5, QFont.Weight.Bold))
-        p.setPen(accent if is_current_month else QColor(160, 160, 170))
-        p.drawText(agenda_rect, Qt.AlignmentFlag.AlignCenter, "⚡ All Clear" if is_current_month else "Jump to Today")
+        if is_current_month:
+            pill_text, pill_col = self._cal_pill_text()
+            pill_col = pill_col or accent
+        else:
+            pill_text, pill_col = "Jump to Today", QColor(160, 160, 170)
+        p.setFont(QFont("Segoe UI", 7, QFont.Weight.Bold))
+        p.setPen(pill_col)
+        p.drawText(agenda_rect.adjusted(6, 0, -6, 0), Qt.AlignmentFlag.AlignCenter,
+                   p.fontMetrics().elidedText(pill_text, Qt.TextElideMode.ElideRight, int(agenda_rect.width() - 12)))
         p.restore()
 
         # Right Area: Month View Grid (Mo Tu We Th Fr Sa Su)
@@ -9489,6 +9461,12 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
                 else:
                     p.setPen(QColor(240, 240, 245, 235))
                 p.drawText(QRectF(dx - 12, dy - 10, 24, 20), Qt.AlignmentFlag.AlignCenter, str(day))
+
+            # Event dot under days that have something on the calendar
+            if datetime.date(disp_year, disp_month, day) in self._cal_days:
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(QColor(16, 16, 20) if day == today_day else QColor(accent.red(), accent.green(), accent.blue(), 220))
+                p.drawEllipse(QPointF(dx, dy + 6.5), 1.6, 1.6)
 
             col += 1
             if col > 6:
@@ -9550,6 +9528,7 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
             self._draw_compact_vitals(p, theme, w, h)
         else:
             self._draw_compact_pet_eyes(p, theme, w, h)
+        self._paint_today_compact_overlay(p, theme, w, h)
 
     def _draw_compact_retracted_icon(self, p: QPainter, theme: dict, w: int, h: int):
         """
@@ -10282,7 +10261,7 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
             a_pulse = 0.85 + 0.35 * abs(math.sin(self._anim_time * 8.0))
             self._draw_vector_anger_mark(p, cx + 24, cy - 7, size=10.0 * a_pulse, alpha=1.0)
 
-        elif self._pet_eye_state == "drowsy" or self._pet_eye_drowse_level > 0.6:
+        elif self._pet_eye_state == "drowsy" or self._pet_eye_drowse_level > 0.6 or self._pet_is_sleepy():
             # ── 6. SLEEPY / DROWSY IDLE: Eyelid Slits (─ ─) with zZ ──
             drowse_pen = QPen(active_eye_color, 2.2)
             drowse_pen.setCapStyle(Qt.PenCapStyle.RoundCap)
@@ -12983,8 +12962,8 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
 
         # 2. Sleek Floating Segmented Glass Tray Container around tabs
         p.save()
-        tray_x = float(w - 22 - 8 * 24.5 - 12.0)
-        tray_w = float(8 * 24.5 + 24.0)
+        tray_x = float(w - 22 - 9 * 24.5 - 12.0)
+        tray_w = float(9 * 24.5 + 24.0)
         tray_rect = QRectF(tray_x, 4.5, tray_w, 23.0)
         p.setPen(QPen(QColor(255, 255, 255, 22), 1.0))
         p.setBrush(QColor(255, 255, 255, 12))
@@ -13011,6 +12990,7 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
 
         # 3. 9 Tabs: Assistant | Music | Weather | Control | Calendar | Shelf | Maps & Compass | Clipboard | Tools
         tabs = [
+            ("today", self._get_tab_x("today", w)),
             ("assistant", self._get_tab_x("assistant", w)),
             ("music", self._get_tab_x("music", w)),
             ("weather", self._get_tab_x("weather", w)),
@@ -13047,7 +13027,9 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
                 else:
                     icon_color = QColor(170, 170, 180, 200)
 
-            if name == "assistant":
+            if name == "today":
+                self._draw_vector_today_icon(p, cx, cy, color=icon_color)
+            elif name == "assistant":
                 self._draw_vector_spark(p, cx, cy, color=icon_color)
             elif name == "music":
                 self._draw_vector_note(p, cx, cy, color=icon_color)

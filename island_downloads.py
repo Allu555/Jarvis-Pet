@@ -81,6 +81,11 @@ class DownloadActivityMixin:
 
     def _dl_on_completed(self, ev: DownloadEvent):
         self._dl_done = ev
+        try:
+            from island_events import island_bus
+            island_bus().emit("download_done", ev.name)
+        except Exception:
+            pass
         if self._state not in (self.STATE_COMPACT, self.STATE_DOWNLOAD, self.STATE_NOTIFICATION) \
                 and self._is_hovered:
             return
@@ -92,6 +97,11 @@ class DownloadActivityMixin:
             pass
 
     def _dl_show_card(self, ms: int):
+        dnd = getattr(self, "_focus_dnd", None)
+        if dnd and dnd():                       # Focus mode: no pop-ups
+            if self._dl_view == "done":
+                self._focus.suppressed += 1
+            return
         # Pop out of the tucked-away (retracted) handle so the card is visible
         if getattr(self, "_is_retracted", False):
             self.unretract()
