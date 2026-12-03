@@ -6555,6 +6555,16 @@ class PhoneDropHandler(BaseHTTPRequestHandler):
             self._send_json(status_data)
             return
 
+        elif path == "/api/widget":
+            # Light payload for the phone's home-screen / lock-screen widgets:
+            # no base64 cover or lyrics (fetch /api/media/cover when cover_id changes).
+            status_data = self.server.service.get_status_data()
+            np = status_data.get("now_playing")
+            if isinstance(np, dict):
+                np = {k: v for k, v in np.items() if k not in ("cover_data", "lines")}
+            self._send_json({"pc_name": status_data.get("pc_name", ""), "now_playing": np or None})
+            return
+
         elif path == "/api/media/cover":
             cover_info = self.server.service.get_cover_bytes()
             if cover_info:

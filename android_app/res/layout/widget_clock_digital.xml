@@ -1,0 +1,68 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Digital: one big line with AM/PM in the accent colour, date underneath. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/clock_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:gravity="center"
+    android:orientation="vertical"
+    android:padding="8dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:gravity="center"
+        android:orientation="horizontal">
+
+        <TextClock
+            android:id="@+id/clock_main"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:autoSizeMaxTextSize="140sp"
+            android:autoSizeMinTextSize="24sp"
+            android:autoSizeTextType="uniform"
+            android:fontFamily="sans-serif-medium"
+            android:format12Hour="h:mm"
+            android:format24Hour="HH:mm"
+            android:gravity="end|center_vertical"
+            android:includeFontPadding="false"
+            android:maxLines="1"
+            android:shadowColor="#73000000"
+            android:shadowDy="3"
+            android:shadowRadius="8"
+            android:textColor="#FFFFFFFF" />
+
+        <TextClock
+            android:id="@+id/clock_accent"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_vertical"
+            android:layout_marginStart="6dp"
+            android:fontFamily="sans-serif-black"
+            android:format12Hour="a"
+            android:format24Hour="a"
+            android:shadowColor="#73000000"
+            android:shadowDy="2"
+            android:shadowRadius="6"
+            android:textColor="#FF8B7BFF"
+            android:textSize="22sp" />
+    </LinearLayout>
+
+    <TextClock
+        android:id="@+id/clock_date"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:fontFamily="sans-serif-medium"
+        android:format12Hour="EEEE, d MMMM"
+        android:format24Hour="EEEE, d MMMM"
+        android:gravity="center"
+        android:letterSpacing="0.04"
+        android:maxLines="1"
+        android:shadowColor="#73000000"
+        android:shadowDy="1"
+        android:shadowRadius="4"
+        android:textColor="#E6FFFFFF"
+        android:textSize="15sp" />
+</LinearLayout>

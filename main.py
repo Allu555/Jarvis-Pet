@@ -103,6 +103,8 @@ def main():
         from origin_island import OriginIsland
         island = OriginIsland(settings=settings)
         island.show()
+        import desktop_widgets
+        desktop_widgets.install()   # clock / now-playing widgets + Lock Clock
         sys.exit(app.exec())
 
     startup.sync_startup(settings.start_with_windows)
@@ -137,6 +139,10 @@ def main():
     # System tray: find pets, pause, focus, settings, quit
     from tray import install_tray
     _tray = install_tray(primary_window, app.windowIcon())  # noqa: F841 (kept alive)
+
+    # Desktop clock / now-playing widgets and the full-screen Lock Clock
+    import desktop_widgets
+    desktop_widgets.install()
 
     def _trim_working_set():
         gc.collect()

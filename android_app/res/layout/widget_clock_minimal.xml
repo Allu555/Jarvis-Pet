@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Minimal: weekday in the accent colour, thin time, full date. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/clock_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:gravity="center"
+    android:orientation="vertical"
+    android:padding="8dp">
+
+    <TextClock
+        android:id="@+id/clock_accent"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:fontFamily="sans-serif-black"
+        android:format12Hour="EEEE"
+        android:format24Hour="EEEE"
+        android:gravity="center"
+        android:letterSpacing="0.25"
+        android:maxLines="1"
+        android:shadowColor="#73000000"
+        android:shadowDy="1"
+        android:shadowRadius="4"
+        android:textAllCaps="true"
+        android:textColor="#FF8B7BFF"
+        android:textSize="13sp" />
+
+    <TextClock
+        android:id="@+id/clock_main"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:autoSizeMaxTextSize="150sp"
+        android:autoSizeMinTextSize="24sp"
+        android:autoSizeTextType="uniform"
+        android:fontFamily="sans-serif-thin"
+        android:format12Hour="h:mm"
+        android:format24Hour="HH:mm"
+        android:gravity="center"
+        android:includeFontPadding="false"
+        android:maxLines="1"
+        android:shadowColor="#73000000"
+        android:shadowDy="2"
+        android:shadowRadius="8"
+        android:textColor="#FFFFFFFF" />
+
+    <TextClock
+        android:id="@+id/clock_date"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:fontFamily="sans-serif-light"
+        android:format12Hour="d MMMM yyyy"
+        android:format24Hour="d MMMM yyyy"
+        android:gravity="center"
+        android:maxLines="1"
+        android:shadowColor="#73000000"
+        android:shadowDy="1"
+        android:shadowRadius="4"
+        android:textColor="#D9FFFFFF"
+        android:textSize="14sp" />
+</LinearLayout>

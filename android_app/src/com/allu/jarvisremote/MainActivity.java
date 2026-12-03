@@ -143,6 +143,27 @@ public class MainActivity extends Activity {
         settingsPill.setOnClickListener(v -> promptChangeServerIp());
         root.addView(settingsPill);
 
+        // 4. Clocks & Widgets pill (next to the IP pill)
+        TextView clockPill = new TextView(this);
+        clockPill.setText("🕒 Widgets");
+        clockPill.setTextColor(Color.parseColor("#8E8E93"));
+        clockPill.setTextSize(11);
+        clockPill.setPadding(26, 12, 26, 12);
+        GradientDrawable clockBg = new GradientDrawable();
+        clockBg.setColor(Color.parseColor("#5514141e"));
+        clockBg.setCornerRadius(30);
+        clockBg.setStroke(2, Color.parseColor("#25FFFFFF"));
+        clockPill.setBackground(clockBg);
+        clockPill.setAlpha(0.40f);
+        FrameLayout.LayoutParams clockLp = new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.WRAP_CONTENT,
+                FrameLayout.LayoutParams.WRAP_CONTENT);
+        clockLp.gravity = Gravity.TOP | Gravity.END;
+        clockLp.setMargins(0, 36, 200, 0);
+        clockPill.setLayoutParams(clockLp);
+        clockPill.setOnClickListener(v -> startActivity(new Intent(this, WidgetSettingsActivity.class)));
+        root.addView(clockPill);
+
         setContentView(root);
         loadServerUrl(currentServerUrl);
     }

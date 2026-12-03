@@ -111,6 +111,17 @@ class PetTray(QSystemTrayIcon):
                 m.addAction(f25)
 
         m.addSeparator()
+        try:
+            import desktop_widgets
+            dw = desktop_widgets.manager()
+        except Exception:
+            dw = None
+        if dw is not None:
+            lock = QAction("Show Lock Clock 🕒", m)
+            lock.triggered.connect(dw.show_lock_clock)
+            m.addAction(lock)
+            dw.populate_menu(m.addMenu("Desktop Widgets 🧩"))
+            m.addSeparator()
         settings = QAction("Settings… ⚙️", m)
         settings.triggered.connect(lambda: self._primary._open_settings())
         m.addAction(settings)

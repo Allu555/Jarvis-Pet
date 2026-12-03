@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Bold Stacked: hours over minutes, minutes in the accent colour. Text scales with the widget size. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/clock_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:gravity="center"
+    android:orientation="vertical"
+    android:padding="6dp">
+
+    <TextClock
+        android:id="@+id/clock_main"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:autoSizeMaxTextSize="160sp"
+        android:autoSizeMinTextSize="24sp"
+        android:autoSizeTextType="uniform"
+        android:fontFamily="sans-serif-black"
+        android:format12Hour="hh"
+        android:format24Hour="HH"
+        android:gravity="center"
+        android:includeFontPadding="false"
+        android:shadowColor="#73000000"
+        android:shadowDy="3"
+        android:shadowRadius="8"
+        android:textColor="#FFFFFFFF" />
+
+    <TextClock
+        android:id="@+id/clock_accent"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:autoSizeMaxTextSize="160sp"
+        android:autoSizeMinTextSize="24sp"
+        android:autoSizeTextType="uniform"
+        android:fontFamily="sans-serif-black"
+        android:format12Hour="mm"
+        android:format24Hour="mm"
+        android:gravity="center"
+        android:includeFontPadding="false"
+        android:shadowColor="#73000000"
+        android:shadowDy="3"
+        android:shadowRadius="8"
+        android:textColor="#FF8B7BFF" />
+
+    <TextClock
+        android:id="@+id/clock_date"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:fontFamily="sans-serif-medium"
+        android:format12Hour="EEE, d MMM"
+        android:format24Hour="EEE, d MMM"
+        android:gravity="center"
+        android:maxLines="1"
+        android:shadowColor="#73000000"
+        android:shadowDy="1"
+        android:shadowRadius="4"
+        android:textColor="#E6FFFFFF"
+        android:textSize="14sp" />
+</LinearLayout>

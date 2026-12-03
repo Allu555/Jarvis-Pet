@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="14dp" />
+            <gradient android:angle="315" android:startColor="#FF8B7BFF" android:endColor="#FF2A1F5C" />
+        </shape>
+    </item>
+    <item android:gravity="center" android:width="36dp" android:height="36dp" android:drawable="@drawable/ic_w_music" />
+</layer-list>

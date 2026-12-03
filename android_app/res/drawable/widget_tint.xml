@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- White fade, recoloured at runtime with the album colour (setColorFilter). -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <corners android:radius="26dp" />
+    <gradient android:angle="0" android:startColor="#59FFFFFF" android:centerColor="#14FFFFFF" android:endColor="#00FFFFFF" />
+</shape>

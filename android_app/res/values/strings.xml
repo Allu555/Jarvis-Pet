@@ -1,4 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">JARVIS Remote</string>
+    <string name="widget_clock_name">Clock</string>
+    <string name="widget_clock_desc">A big clock. Pick Bold, Digital or Minimal in Clocks &amp; Widgets.</string>
+    <string name="widget_music_name">Now Playing</string>
+    <string name="widget_music_desc">What is playing on your phone or PC, with controls.</string>
+    <string name="widget_combo_name">Clock + Music</string>
+    <string name="widget_combo_desc">A clock with a now-playing strip underneath.</string>
+    <string name="lock_clock_name">Lock Clock</string>
+    <string name="clock_settings_name">Clocks &amp; Widgets</string>
+    <string name="now_playing_service_name">JARVIS Now Playing</string>
 </resources>
