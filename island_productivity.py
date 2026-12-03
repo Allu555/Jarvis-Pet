@@ -306,8 +306,8 @@ class ProductivityMixin:
         if new_shot is None:
             return
         self._latest_screenshot = new_shot
-        if hasattr(self, "show_notification"):
-            self.show_notification("Screenshot", "Screenshot saved", new_shot.name, url=new_shot.as_uri())
+        if hasattr(self, "show_image_card"):
+            self.show_image_card(new_shot, "Screenshot saved")
 
     def record_clipboard_text(self, text: str) -> None:
         """Feed the 20-item, password-filtered clipboard history (#17)."""

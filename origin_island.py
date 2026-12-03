@@ -268,6 +268,8 @@ from island_productivity import ProductivityMixin
 from island_notify import NotifyMixin
 from island_feeds import FeedsMixin
 from island_visuals import VisualsMixin
+from island_cards import NotifCardMixin
+from island_map import MapMixin
 from island_icons import IslandIconsMixin
 try:
     from youtube_video_service import youtube_video_service
@@ -1126,7 +1128,8 @@ class WindowsNotificationWatcher(QThread):
 
 class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCardsMixin,
                    WidgetsMixin, MediaPlusMixin, ProductivityMixin,
-                   NotifyMixin, FeedsMixin, VisualsMixin, IslandIconsMixin, QWidget):
+                   NotifyMixin, FeedsMixin, VisualsMixin, NotifCardMixin, MapMixin,
+                   IslandIconsMixin, QWidget):
     """
     OriginOS & Apple Dynamic Island Widget for Desktop.
     Features live music equalizer/controls, real-time weather & precision digital clock,
@@ -1161,7 +1164,7 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
         STATE_MAP: (400, 150),
         STATE_CLIPBOARD: (400, 212),
         STATE_TOOLS: (420, 192),
-        STATE_NOTIFICATION: (420, 80),
+        STATE_NOTIFICATION: (440, 86),
         STATE_DOWNLOAD: (420, 80),
         STATE_TODAY: (420, 212),
         STATE_CONFIRM: (420, 112),
@@ -3570,6 +3573,8 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
             text = self._clipboard.text()
             if text and text != self._last_clipboard_text:
                 self._process_clipboard_text(text, notify=True)
+            elif not text and hasattr(self, "_on_clipboard_image"):
+                self._on_clipboard_image()
         except Exception:
             pass
 
@@ -3876,6 +3881,12 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
         w, h = self._content_w(), self.height()
         pos = self._to_content(event.position())
         modifiers = event.modifiers()
+
+        # Scroll over the Map tab zooms the real map
+        if self._state == self.STATE_MAP and delta and getattr(self, "_map_pixmap", None) is not None and pos.y() > 28:
+            self.set_map_zoom(self.map_zoom() + (1 if delta > 0 else -1))
+            event.accept()
+            return
 
         # Phase 2 (#22): Shift+scroll brightness & horizontal swipe track skip
         if hasattr(self, "_handle_swipe_or_brightness_wheel"):
@@ -4332,10 +4343,7 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
                     return "tool_lock"
 
         elif self._state == self.STATE_NOTIFICATION:
-            if w - 74 <= pos.x() <= w - 42 and (h - 36) // 2 <= pos.y() <= (h + 36) // 2:
-                return "notif_open"
-            elif w - 38 <= pos.x() <= w - 10 and (h - 36) // 2 <= pos.y() <= (h + 36) // 2:
-                return "notif_dismiss"
+            return self._notif_button_at(pos, w, h)
 
         elif self._state == self.STATE_DOWNLOAD:
             return self._dl_button_at(pos)
@@ -5536,23 +5544,8 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
                     return True
 
         elif self._state == self.STATE_NOTIFICATION:
-            # Action 1: Dismiss [ ✕ ]
-            if w - 38 <= pos.x() <= w - 10 and (h - 36) // 2 <= pos.y() <= (h + 36) // 2:
-                self._notification_dismiss_timer.stop()
-                self.switch_state(self.STATE_COMPACT)
-                return True
-            # Action 2: Open / Focus app [ ↗ ]
-            if w - 74 <= pos.x() <= w - 42 and (h - 36) // 2 <= pos.y() <= (h + 36) // 2:
-                self._notification_dismiss_timer.stop()
-                self._activate_notification_app()
-                self.switch_state(self.STATE_COMPACT)
-                return True
-            # Clicking anywhere on the card activates app
-            if 12 <= pos.x() <= w - 80 and 12 <= pos.y() <= h - 12:
-                self._notification_dismiss_timer.stop()
-                self._activate_notification_app()
-                self.switch_state(self.STATE_COMPACT)
-                return True
+            if 8 <= pos.y() <= h - 4:
+                return self._notif_handle_click(pos, w, h)
 
         elif self._state == self.STATE_DOWNLOAD:
             if self._dl_handle_click(pos):
@@ -8011,122 +8004,6 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
             self._paint_today(p, theme, w, h)
         elif tab == self.STATE_CONFIRM:
             self._paint_confirm(p, theme, w, h)
-
-    def _paint_notification(self, p: QPainter, theme: dict, w: int, h: int):
-        """Renders Windows toast notification with sleek AMOLED dark styling and 1-click actions."""
-        p.save()
-        p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-
-        notif = getattr(self, "_current_notification", None) or {
-            "app_name": "Notification",
-            "title": "New Alert",
-            "body": "System notification received",
-            "time": time.time(),
-        }
-        app_name = str(notif.get("app_name", "Notification"))
-        title = str(notif.get("title", ""))
-        body = str(notif.get("body", ""))
-
-        app_lower = app_name.lower()
-        if "whatsapp" in app_lower:
-            accent = QColor(37, 211, 102)      # WhatsApp Green
-            brand_glyph = "W"
-        elif "discord" in app_lower:
-            accent = QColor(88, 101, 242)     # Discord Blurple
-            brand_glyph = "D"
-        elif "telegram" in app_lower:
-            accent = QColor(36, 161, 222)     # Telegram Blue
-            brand_glyph = "T"
-        elif "calendar" in app_lower:
-            accent = QColor(234, 67, 53)      # Google Calendar Red
-            brand_glyph = "C"
-        elif "spotify" in app_lower:
-            accent = QColor(30, 215, 96)      # Spotify Green
-            brand_glyph = "S"
-        elif "mail" in app_lower or "outlook" in app_lower:
-            accent = QColor(0, 120, 212)      # Outlook Blue
-            brand_glyph = "M"
-        else:
-            accent = QColor(0, 195, 255)      # Tech Cyan
-            brand_glyph = "🔔"
-
-        # Subtle Glowing Accent Aura Border
-        aura_grad = QLinearGradient(0, 0, w, 0)
-        aura_grad.setColorAt(0.0, QColor(accent.red(), accent.green(), accent.blue(), 70))
-        aura_grad.setColorAt(0.5, QColor(accent.red(), accent.green(), accent.blue(), 160))
-        aura_grad.setColorAt(1.0, QColor(accent.red(), accent.green(), accent.blue(), 70))
-        p.setPen(QPen(QBrush(aura_grad), 1.2))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawRoundedRect(QRectF(1.0, 1.0, float(w - 2), float(h - 2)), 18.0, 18.0)
-
-        # 1. Left Brand Icon Squircle (x: 14, y: centered, w: 48, h: 48)
-        icon_rect = QRectF(14.0, (h - 48) / 2.0, 48.0, 48.0)
-        icon_grad = QLinearGradient(icon_rect.topLeft(), icon_rect.bottomRight())
-        icon_grad.setColorAt(0.0, QColor(accent.red(), accent.green(), accent.blue(), 230))
-        icon_grad.setColorAt(1.0, QColor(max(0, accent.red() - 40), max(0, accent.green() - 40), max(0, accent.blue() - 40), 245))
-        p.setBrush(QBrush(icon_grad))
-        p.setPen(Qt.PenStyle.NoPen)
-        p.drawRoundedRect(icon_rect, 13.0, 13.0)
-
-        # Brand Glyph
-        p.setPen(QColor(255, 255, 255, 245))
-        if brand_glyph == "🔔":
-            p.setFont(QFont("Segoe UI Emoji", 15))
-        else:
-            p.setFont(QFont("Segoe UI", 16, QFont.Weight.Bold))
-        p.drawText(icon_rect, Qt.AlignmentFlag.AlignCenter, brand_glyph)
-
-        # 2. Text Details
-        text_x = 72
-        max_text_w = max(100, w - 160)
-
-        # Line 1: App Name & "• Just Now"
-        p.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-        p.setPen(accent)
-        fm1 = QFontMetrics(p.font())
-        app_str = app_name.upper()
-        p.drawText(text_x, 26, app_str)
-        app_w = fm1.horizontalAdvance(app_str)
-
-        p.setFont(QFont("Segoe UI", 8, QFont.Weight.Normal))
-        p.setPen(QColor(180, 180, 190, 180))
-        p.drawText(text_x + app_w + 8, 26, "• Just Now")
-
-        # Line 2: Sender / Title
-        p.setFont(QFont("Segoe UI", 11, QFont.Weight.Bold))
-        p.setPen(QColor(255, 255, 255, 245))
-        fm2 = QFontMetrics(p.font())
-        disp_title = fm2.elidedText(title or app_name, Qt.TextElideMode.ElideRight, max_text_w)
-        p.drawText(text_x, 46, disp_title)
-
-        # Line 3: Body Message Preview
-        p.setFont(QFont("Segoe UI", 9, QFont.Weight.Normal))
-        p.setPen(QColor(210, 210, 220, 200))
-        fm3 = QFontMetrics(p.font())
-        disp_body = fm3.elidedText(body or "New notification received", Qt.TextElideMode.ElideRight, max_text_w)
-        p.drawText(text_x, 64, disp_body)
-
-        # 3. Action Buttons on Right
-        # Button 1: Open [ ↗ ]
-        btn_open_rect = QRectF(w - 74.0, (h - 36) / 2.0, 32.0, 36.0)
-        p.setBrush(QColor(255, 255, 255, 24))
-        p.setPen(QPen(QColor(255, 255, 255, 38), 0.8))
-        p.drawRoundedRect(btn_open_rect, 10.0, 10.0)
-        p.setFont(QFont("Segoe UI", 12, QFont.Weight.Bold))
-        p.setPen(QColor(255, 255, 255, 235))
-        p.drawText(btn_open_rect, Qt.AlignmentFlag.AlignCenter, "↗")
-
-        # Button 2: Dismiss [ ✕ ]
-        btn_close_rect = QRectF(w - 38.0, (h - 36) / 2.0, 28.0, 36.0)
-        p.setBrush(QColor(255, 255, 255, 16))
-        p.setPen(QPen(QColor(255, 255, 255, 28), 0.8))
-        p.drawRoundedRect(btn_close_rect, 10.0, 10.0)
-        p.setFont(QFont("Segoe UI", 10, QFont.Weight.Bold))
-        p.setPen(QColor(200, 200, 210, 190))
-        p.drawText(btn_close_rect, Qt.AlignmentFlag.AlignCenter, "✕")
-
-        p.restore()
-
 
     def _set_volume(self, val_pct: float):
         self._control_volume = max(0.0, min(100.0, float(val_pct)))
@@ -11258,163 +11135,166 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
         p.save()
         p.setClipPath(map_path)
 
-        # 1. Base Map Terrain (Deep Dark Navigation Slate)
-        terrain_grad = QLinearGradient(rx, ry, rx + rw, ry + rh)
-        terrain_grad.setColorAt(0.0, QColor(14, 22, 33))
-        terrain_grad.setColorAt(0.5, QColor(11, 18, 28))
-        terrain_grad.setColorAt(1.0, QColor(8, 14, 22))
-        p.fillPath(map_path, terrain_grad)
+        # Real basemap tiles once loaded; vector illustration as the offline fallback
+        _real_map = hasattr(self, "paint_real_map") and self.paint_real_map(p, QRectF(rect))
+        if not _real_map:
+            # 1. Base Map Terrain (Deep Dark Navigation Slate)
+            terrain_grad = QLinearGradient(rx, ry, rx + rw, ry + rh)
+            terrain_grad.setColorAt(0.0, QColor(14, 22, 33))
+            terrain_grad.setColorAt(0.5, QColor(11, 18, 28))
+            terrain_grad.setColorAt(1.0, QColor(8, 14, 22))
+            p.fillPath(map_path, terrain_grad)
 
-        # 2. Water Body / Coastal Bay / River
-        water_path = QPainterPath()
-        if mode == "panoramic":
-            water_path.moveTo(rx, ry + 20)
-            water_path.cubicTo(rx + rw * 0.3, ry - 10, rx + rw * 0.45, ry + 55, rx + rw, ry + 25)
-            water_path.lineTo(rx + rw, ry)
-            water_path.lineTo(rx, ry)
-            water_path.closeSubpath()
-        else:
-            water_path.moveTo(rx, ry + 28)
-            water_path.cubicTo(rx + rw * 0.35, ry + 8, rx + rw * 0.6, ry + 42, rx + rw, ry + 22)
-            water_path.lineTo(rx + rw, ry)
-            water_path.lineTo(rx, ry)
-            water_path.closeSubpath()
+            # 2. Water Body / Coastal Bay / River
+            water_path = QPainterPath()
+            if mode == "panoramic":
+                water_path.moveTo(rx, ry + 20)
+                water_path.cubicTo(rx + rw * 0.3, ry - 10, rx + rw * 0.45, ry + 55, rx + rw, ry + 25)
+                water_path.lineTo(rx + rw, ry)
+                water_path.lineTo(rx, ry)
+                water_path.closeSubpath()
+            else:
+                water_path.moveTo(rx, ry + 28)
+                water_path.cubicTo(rx + rw * 0.35, ry + 8, rx + rw * 0.6, ry + 42, rx + rw, ry + 22)
+                water_path.lineTo(rx + rw, ry)
+                water_path.lineTo(rx, ry)
+                water_path.closeSubpath()
 
-        water_color = QColor(13, 38, 64, 220)
-        p.fillPath(water_path, water_color)
+            water_color = QColor(13, 38, 64, 220)
+            p.fillPath(water_path, water_color)
 
-        # Subtle wave reflection along coastline
-        p.setPen(QPen(QColor(0, 180, 255, 45), 1.2, Qt.PenStyle.DashLine))
-        p.drawPath(water_path)
+            # Subtle wave reflection along coastline
+            p.setPen(QPen(QColor(0, 180, 255, 45), 1.2, Qt.PenStyle.DashLine))
+            p.drawPath(water_path)
 
-        # 3. Secondary City Road Grid & Blocks
-        p.setPen(QPen(QColor(38, 52, 72, 110), 1.6))
-        grid_step = 26
-        # Horizontal streets
-        for gy in range(ry + 16, ry + rh - 10, grid_step):
-            p.drawLine(rx + 8, gy, rx + rw - 8, gy)
-        # Vertical / Cross streets
-        for gx in range(rx + 20, rx + rw - 10, grid_step):
-            p.drawLine(gx, ry + 12, gx, ry + rh - 12)
+            # 3. Secondary City Road Grid & Blocks
+            p.setPen(QPen(QColor(38, 52, 72, 110), 1.6))
+            grid_step = 26
+            # Horizontal streets
+            for gy in range(ry + 16, ry + rh - 10, grid_step):
+                p.drawLine(rx + 8, gy, rx + rw - 8, gy)
+            # Vertical / Cross streets
+            for gx in range(rx + 20, rx + rw - 10, grid_step):
+                p.drawLine(gx, ry + 12, gx, ry + rh - 12)
 
-        # 4. Major Arterial Avenues & Highway Overpasses
-        arterial_path = QPainterPath()
-        if mode == "panoramic":
-            arterial_path.moveTo(rx + 10, ry + rh - 30)
-            arterial_path.cubicTo(rx + rw * 0.3, ry + rh - 40, rx + rw * 0.5, ry + 60, rx + rw - 15, ry + 45)
-        else:
-            arterial_path.moveTo(rx + 12, ry + rh - 24)
-            arterial_path.cubicTo(rx + rw * 0.4, ry + rh - 35, rx + rw * 0.6, ry + 55, rx + rw - 12, ry + 38)
+            # 4. Major Arterial Avenues & Highway Overpasses
+            arterial_path = QPainterPath()
+            if mode == "panoramic":
+                arterial_path.moveTo(rx + 10, ry + rh - 30)
+                arterial_path.cubicTo(rx + rw * 0.3, ry + rh - 40, rx + rw * 0.5, ry + 60, rx + rw - 15, ry + 45)
+            else:
+                arterial_path.moveTo(rx + 12, ry + rh - 24)
+                arterial_path.cubicTo(rx + rw * 0.4, ry + rh - 35, rx + rw * 0.6, ry + 55, rx + rw - 12, ry + 38)
 
-        # Road base (wide dark slate)
-        p.setPen(QPen(QColor(24, 34, 48, 230), 6.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        p.drawPath(arterial_path)
-        # Road asphalt core
-        p.setPen(QPen(QColor(60, 78, 102, 190), 4.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
-        p.drawPath(arterial_path)
+            # Road base (wide dark slate)
+            p.setPen(QPen(QColor(24, 34, 48, 230), 6.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            p.drawPath(arterial_path)
+            # Road asphalt core
+            p.setPen(QPen(QColor(60, 78, 102, 190), 4.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            p.drawPath(arterial_path)
 
-        # 5. Live Traffic Overlay (Green / Orange / Red Congestion Flow)
-        if self._traffic_enabled:
-            # Smooth Green flow segment
-            p.setPen(QPen(QColor(34, 197, 94, 180), 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            p.drawLine(int(rx + rw * 0.1), int(ry + rh - 28), int(rx + rw * 0.42), int(ry + rh * 0.65))
-            # Moderate Amber traffic segment
-            p.setPen(QPen(QColor(245, 158, 11, 200), 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            p.drawLine(int(rx + rw * 0.42), int(ry + rh * 0.65), int(rx + rw * 0.68), int(ry + rh * 0.48))
-            # Smooth Green flow to destination
-            p.setPen(QPen(QColor(34, 197, 94, 180), 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
-            p.drawLine(int(rx + rw * 0.68), int(ry + rh * 0.48), int(rx + rw - 18), int(ry + 42))
+            # 5. Live Traffic Overlay (Green / Orange / Red Congestion Flow)
+            if self._traffic_enabled:
+                # Smooth Green flow segment
+                p.setPen(QPen(QColor(34, 197, 94, 180), 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                p.drawLine(int(rx + rw * 0.1), int(ry + rh - 28), int(rx + rw * 0.42), int(ry + rh * 0.65))
+                # Moderate Amber traffic segment
+                p.setPen(QPen(QColor(245, 158, 11, 200), 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                p.drawLine(int(rx + rw * 0.42), int(ry + rh * 0.65), int(rx + rw * 0.68), int(ry + rh * 0.48))
+                # Smooth Green flow to destination
+                p.setPen(QPen(QColor(34, 197, 94, 180), 2.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+                p.drawLine(int(rx + rw * 0.68), int(ry + rh * 0.48), int(rx + rw - 18), int(ry + 42))
 
-        # 6. Waypoints & GPS Navigation Route
-        if mode == "panoramic":
-            route_pts = [
-                (rx + 30, ry + rh - 24),
-                (rx + rw * 0.22, ry + rh - 30),
-                (rx + rw * 0.38, ry + 62),
-                (rx + rw * 0.58, ry + 56),
-                (rx + rw * 0.76, ry + 78),
-                (rx + rw - 32, ry + 36),
-            ]
-        else:
-            route_pts = [
-                (rx + 16, ry + rh - 22),
-                (rx + rw * 0.28, ry + rh - 28),
-                (rx + rw * 0.46, ry + 54),
-                (rx + rw * 0.68, ry + 50),
-                (rx + rw * 0.82, ry + 68),
-                (rx + rw - 22, ry + 34),
-            ]
+            # 6. Waypoints & GPS Navigation Route
+            if mode == "panoramic":
+                route_pts = [
+                    (rx + 30, ry + rh - 24),
+                    (rx + rw * 0.22, ry + rh - 30),
+                    (rx + rw * 0.38, ry + 62),
+                    (rx + rw * 0.58, ry + 56),
+                    (rx + rw * 0.76, ry + 78),
+                    (rx + rw - 32, ry + 36),
+                ]
+            else:
+                route_pts = [
+                    (rx + 16, ry + rh - 22),
+                    (rx + rw * 0.28, ry + rh - 28),
+                    (rx + rw * 0.46, ry + 54),
+                    (rx + rw * 0.68, ry + 50),
+                    (rx + rw * 0.82, ry + 68),
+                    (rx + rw - 22, ry + 34),
+                ]
 
-        # Draw Multi-Layer Glowing GPS Route Path
-        route_path = QPainterPath()
-        route_path.moveTo(route_pts[0][0], route_pts[0][1])
-        for pt in route_pts[1:]:
-            route_path.lineTo(pt[0], pt[1])
+            # Draw Multi-Layer Glowing GPS Route Path
+            route_path = QPainterPath()
+            route_path.moveTo(route_pts[0][0], route_pts[0][1])
+            for pt in route_pts[1:]:
+                route_path.lineTo(pt[0], pt[1])
 
-        # Layer A: Outer Neon Cyan Ambient Glow
-        glow_pen = QPen(QColor(0, 195, 255, 70), 7.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
-        p.strokePath(route_path, glow_pen)
+            # Layer A: Outer Neon Cyan Ambient Glow
+            glow_pen = QPen(QColor(0, 195, 255, 70), 7.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            p.strokePath(route_path, glow_pen)
 
-        # Layer B: Vibrant Google Blue Core Line
-        core_pen = QPen(QColor(26, 115, 232), 4.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
-        p.strokePath(route_path, core_pen)
+            # Layer B: Vibrant Google Blue Core Line
+            core_pen = QPen(QColor(26, 115, 232), 4.2, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            p.strokePath(route_path, core_pen)
 
-        # Layer C: Inner Neon Cyan Highlight
-        inner_pen = QPen(QColor(0, 229, 255), 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
-        p.strokePath(route_path, inner_pen)
+            # Layer C: Inner Neon Cyan Highlight
+            inner_pen = QPen(QColor(0, 229, 255), 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            p.strokePath(route_path, inner_pen)
 
-        # Layer D: Animated Forward Pulse Chevrons / Moving Dashes
-        dash_pen = QPen(QColor(255, 255, 255, 210), 1.6, Qt.PenStyle.CustomDashLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
-        dash_pen.setDashPattern([3.0, 5.0])
-        dash_pen.setDashOffset(-self._anim_time * 22.0)
-        p.strokePath(route_path, dash_pen)
+            # Layer D: Animated Forward Pulse Chevrons / Moving Dashes
+            dash_pen = QPen(QColor(255, 255, 255, 210), 1.6, Qt.PenStyle.CustomDashLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+            dash_pen.setDashPattern([3.0, 5.0])
+            dash_pen.setDashOffset(-self._anim_time * 22.0)
+            p.strokePath(route_path, dash_pen)
 
-        # 7. Start Point (Origin Pin / Pulse Dot)
-        sx, sy = route_pts[0]
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(34, 197, 94, 90))
-        p.drawEllipse(QPointF(sx, sy), 6.5, 6.5)
-        p.setBrush(QColor(34, 197, 94))
-        p.drawEllipse(QPointF(sx, sy), 4.0, 4.0)
-        p.setBrush(QColor(255, 255, 255))
-        p.drawEllipse(QPointF(sx, sy), 1.8, 1.8)
+            # 7. Start Point (Origin Pin / Pulse Dot)
+            sx, sy = route_pts[0]
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(34, 197, 94, 90))
+            p.drawEllipse(QPointF(sx, sy), 6.5, 6.5)
+            p.setBrush(QColor(34, 197, 94))
+            p.drawEllipse(QPointF(sx, sy), 4.0, 4.0)
+            p.setBrush(QColor(255, 255, 255))
+            p.drawEllipse(QPointF(sx, sy), 1.8, 1.8)
 
-        # 8. Destination Point (Google Maps Red Pin)
-        dx, dy = route_pts[-1]
-        self._draw_vector_map_pin(p, int(dx), int(dy + 6))
+            # 8. Destination Point (Google Maps Red Pin)
+            dx, dy = route_pts[-1]
+            self._draw_vector_map_pin(p, int(dx), int(dy + 6))
 
-        # 9. Live Moving Vehicle / GPS Chevron
-        vx, vy, heading_ang = self._get_route_point_and_angle(route_pts, self._nav_progress)
+            # 9. Live Moving Vehicle / GPS Chevron
+            vx, vy, heading_ang = self._get_route_point_and_angle(route_pts, self._nav_progress)
 
-        # Radar Ripple Ring expanding from vehicle
-        ripple_frac = (self._anim_time * 1.6) % 1.0
-        ripple_r = 5.0 + ripple_frac * 11.0
-        ripple_alpha = int(180 * (1.0 - ripple_frac))
-        p.setPen(QPen(QColor(0, 195, 255, ripple_alpha), 1.4))
-        p.setBrush(Qt.BrushStyle.NoBrush)
-        p.drawEllipse(QPointF(vx, vy), ripple_r, ripple_r)
+            # Radar Ripple Ring expanding from vehicle
+            ripple_frac = (self._anim_time * 1.6) % 1.0
+            ripple_r = 5.0 + ripple_frac * 11.0
+            ripple_alpha = int(180 * (1.0 - ripple_frac))
+            p.setPen(QPen(QColor(0, 195, 255, ripple_alpha), 1.4))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawEllipse(QPointF(vx, vy), ripple_r, ripple_r)
 
-        # Rotated GPS Navigation Vehicle Arrow
-        p.save()
-        p.translate(vx, vy)
-        p.rotate(heading_ang)
+            # Rotated GPS Navigation Vehicle Arrow
+            p.save()
+            p.translate(vx, vy)
+            p.rotate(heading_ang)
 
-        # Vehicle Arrow drop shadow
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(0, 0, 0, 140))
-        shadow_poly = QPolygonF([QPointF(0, -6), QPointF(5, 5), QPointF(0, 2.5), QPointF(-5, 5)])
-        p.drawPolygon(shadow_poly)
+            # Vehicle Arrow drop shadow
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(0, 0, 0, 140))
+            shadow_poly = QPolygonF([QPointF(0, -6), QPointF(5, 5), QPointF(0, 2.5), QPointF(-5, 5)])
+            p.drawPolygon(shadow_poly)
 
-        # Neon Cyan / White Vehicle Body
-        p.setBrush(QColor(0, 229, 255))
-        veh_poly = QPolygonF([QPointF(0, -7), QPointF(5.5, 4.5), QPointF(0, 2.0), QPointF(-5.5, 4.5)])
-        p.drawPolygon(veh_poly)
+            # Neon Cyan / White Vehicle Body
+            p.setBrush(QColor(0, 229, 255))
+            veh_poly = QPolygonF([QPointF(0, -7), QPointF(5.5, 4.5), QPointF(0, 2.0), QPointF(-5.5, 4.5)])
+            p.drawPolygon(veh_poly)
 
-        # Inner White Cockpit Core
-        p.setBrush(QColor(255, 255, 255))
-        inner_veh = QPolygonF([QPointF(0, -5), QPointF(2.8, 3.0), QPointF(0, 1.2), QPointF(-2.8, 3.0)])
-        p.drawPolygon(inner_veh)
-        p.restore()
+            # Inner White Cockpit Core
+            p.setBrush(QColor(255, 255, 255))
+            inner_veh = QPolygonF([QPointF(0, -5), QPointF(2.8, 3.0), QPointF(0, 1.2), QPointF(-2.8, 3.0)])
+            p.drawPolygon(inner_veh)
+            p.restore()
 
         # 10. Top Location & Navigation HUD Pill Overlay
         city_name = "Marine Drive, Kochi"
@@ -11423,7 +11303,7 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
 
         p.setFont(QFont("Segoe UI", 7, QFont.Weight.Bold))
         fm = p.fontMetrics()
-        full_text = f"📍 {city_name} • Live GPS"
+        full_text = f"📍 {city_name}" + (" • Live map" if _real_map else " • Live GPS")
         max_hud_w = rw - 44 if mode == "panoramic" else rw - 24
         req_w = fm.horizontalAdvance(full_text) + 26
         hud_w = max(110, min(req_w, max_hud_w))

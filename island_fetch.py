@@ -42,6 +42,10 @@ class FetchManager:
         self._lock = threading.Lock()
         self._cache: Dict[str, Tuple[float, Any]] = {}  # key -> (expires_at, value)
         self._inflight: set[str] = set()
+        # Keep each task's signal object alive until its result is delivered on
+        # the UI thread; otherwise Python frees it when the runnable finishes and
+        # the queued done/error signal is silently dropped.
+        self._live_signals: set = set()
 
     def get_cached(self, key: str, now: Optional[float] = None) -> Optional[Any]:
         t = time.monotonic() if now is None else now
@@ -95,15 +99,19 @@ class FetchManager:
             self.set_cached(k, val, ttl_seconds)
             with self._lock:
                 self._inflight.discard(k)
+                self._live_signals.discard(signals)
             if on_done is not None:
                 on_done(val)
 
         def _handle_err(k: str, msg: str) -> None:
             with self._lock:
                 self._inflight.discard(k)
+                self._live_signals.discard(signals)
             if on_error is not None:
                 on_error(msg)
 
+        with self._lock:
+            self._live_signals.add(signals)
         signals.done.connect(_handle_done)
         signals.error.connect(_handle_err)
 
