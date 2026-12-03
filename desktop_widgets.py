@@ -1,27 +1,36 @@
 """
 Desktop widgets for PixelPet.
 
-  • ClockWidget       – a clock that sits on the wallpaper (4 styles)
-  • NowPlayingWidget  – album art, title, progress and prev / play / next
-  • LockClock         – a full-screen standby "lock screen" face with the clock
-                        and the music card. Opens from the tray, or by itself
-                        after the PC has been idle for a while.
+  • ClockWidget       – a clock on the wallpaper (4 styles), optional weather line
+                        and glass background, three sizes
+  • NowPlayingWidget  – album art, live equalizer, seekable progress bar,
+                        prev / play / next, scroll for volume; can hide itself
+                        when nothing plays
+  • LockClock         – a full-screen standby face: greeting, clock, date,
+                        weather, battery and a big music card. Opens from the
+                        tray or by itself after the PC has been idle.
+  • LockScreenArt     – puts what you're playing on the real Windows lock screen
+                        by setting its picture (blurred cover + track card) and
+                        puts your own picture back when the music stops.
 
-Windows does not let apps draw on its real lock screen, so the Lock Clock is
-our own full-screen layer: it never locks the PC and goes away on a click or
-key press.
+Windows does not let apps draw on its lock screen, so changing the lock screen
+picture is the only way to show music there. The original picture is backed
+up first and restored when music stops, when the option is turned off, and
+when the app quits.
 
-Widgets stay under normal windows (bottom-most) and come back on top of the
-desktop when you press Win+D. State lives in %APPDATA%/PixelPet/desktop_widgets.json.
+State lives in %APPDATA%/PixelPet/desktop_widgets.json.
 """
 
 from __future__ import annotations
 
+import asyncio
 import ctypes
 import ctypes.wintypes as wt
 import json
 import math
 import os
+import threading
+import time
 from datetime import datetime
 from pathlib import Path
 from typing import Dict, Optional, Tuple
@@ -29,10 +38,12 @@ from typing import Dict, Optional, Tuple
 from PySide6.QtCore import (QEasingCurve, QObject, QPoint, QPointF, QPropertyAnimation,
                             QRectF, Qt, QTimer, Signal)
 from PySide6.QtGui import (QAction, QActionGroup, QColor, QCursor, QFont, QFontMetrics, QGuiApplication,
-                           QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap)
+                           QImage, QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QRadialGradient)
 from PySide6.QtWidgets import QApplication, QMenu, QWidget
 
-CONFIG_FILE = Path(os.environ.get("APPDATA", Path.home())) / "PixelPet" / "desktop_widgets.json"
+DATA_DIR = Path(os.environ.get("APPDATA", Path.home())) / "PixelPet"
+CONFIG_FILE = DATA_DIR / "desktop_widgets.json"
+LOCKSCREEN_DIR = DATA_DIR / "lockscreen"
 
 CLOCK_STYLES: Dict[str, str] = {
     "bold": "Bold Stacked",
@@ -40,17 +51,22 @@ CLOCK_STYLES: Dict[str, str] = {
     "analog": "Analog",
     "minimal": "Minimal",
 }
+SIZES: Dict[str, Tuple[str, float]] = {"small": ("Small", 0.8), "medium": ("Medium", 1.0), "large": ("Large", 1.25)}
 IDLE_CHOICES = (0, 2, 5, 10, 15, 30)
 
 DEFAULT_CONFIG = {
     "use_24h": False,
     "accent": "#8b7bff",
-    "clock": {"enabled": True, "style": "bold", "pos": None},
-    "music": {"enabled": True, "pos": None},
+    "size": "medium",
+    "clock": {"enabled": True, "style": "bold", "pos": None, "weather": True, "glass": False},
+    "music": {"enabled": True, "pos": None, "auto_hide": False},
     "lock": {"style": "digital", "idle_minutes": 0},
+    "winlock": {"enabled": False, "applied": False},
 }
 
 FONT_FAMILY = "Segoe UI Variable Display"
+WEATHER_GLYPHS = {"sun": "☀", "hot": "☀", "night": "☾", "cloud": "☁", "rain": "☂",
+                  "snow": "❄", "thunder": "⚡", "wind": "≋"}
 
 
 # ── config ───────────────────────────────────────────────────────────────────
@@ -71,6 +87,8 @@ def _load_config() -> dict:
         cfg["clock"]["style"] = "bold"
     if cfg["lock"].get("style") not in CLOCK_STYLES:
         cfg["lock"]["style"] = "digital"
+    if cfg.get("size") not in SIZES:
+        cfg["size"] = "medium"
     return cfg
 
 
@@ -96,6 +114,10 @@ class _SYSTEM_POWER_STATUS(ctypes.Structure):
     _fields_ = [("ACLineStatus", ctypes.c_ubyte), ("BatteryFlag", ctypes.c_ubyte),
                 ("BatteryLifePercent", ctypes.c_ubyte), ("SystemStatusFlag", ctypes.c_ubyte),
                 ("BatteryLifeTime", wt.DWORD), ("BatteryFullLifeTime", wt.DWORD)]
+
+
+class _MONITORINFO(ctypes.Structure):
+    _fields_ = [("cbSize", wt.DWORD), ("rcMonitor", wt.RECT), ("rcWork", wt.RECT), ("dwFlags", wt.DWORD)]
 
 
 def _window_class(hwnd) -> str:
@@ -131,14 +153,9 @@ def _fullscreen_app_in_front() -> bool:
         return False
     r = wt.RECT()
     _user32.GetWindowRect(hwnd, ctypes.byref(r))
-    mon = _user32.MonitorFromWindow(hwnd, 2)
-
-    class MONITORINFO(ctypes.Structure):
-        _fields_ = [("cbSize", wt.DWORD), ("rcMonitor", wt.RECT),
-                    ("rcWork", wt.RECT), ("dwFlags", wt.DWORD)]
-    mi = MONITORINFO()
+    mi = _MONITORINFO()
     mi.cbSize = ctypes.sizeof(mi)
-    if not _user32.GetMonitorInfoW(mon, ctypes.byref(mi)):
+    if not _user32.GetMonitorInfoW(_user32.MonitorFromWindow(hwnd, 2), ctypes.byref(mi)):
         return False
     m = mi.rcMonitor
     return r.left <= m.left and r.top <= m.top and r.right >= m.right and r.bottom >= m.bottom
@@ -168,6 +185,17 @@ def _set_z(widget: QWidget, top: bool):
         return
     _user32.SetWindowPos(int(widget.winId()), HWND_TOP if top else HWND_BOTTOM,
                          0, 0, 0, 0, SWP_NOSIZE | SWP_NOMOVE | SWP_NOACTIVATE)
+
+
+def _greeting(now: datetime) -> str:
+    h = now.hour
+    if 5 <= h < 12:
+        return "Good morning"
+    if 12 <= h < 17:
+        return "Good afternoon"
+    if 17 <= h < 22:
+        return "Good evening"
+    return "Good night"
 
 
 # ── painting helpers ─────────────────────────────────────────────────────────
@@ -240,6 +268,14 @@ def _hour_text(now: datetime, use_24h: bool, pad: bool) -> str:
     return f"{h:02d}" if pad else str(h)
 
 
+def _blurred(src: QImage, w: int, h: int) -> QImage:
+    """Scaling down hard then back up is a cheap, good-looking blur."""
+    small = src.scaled(48, 48, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+    small = small.scaled(12, 12, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+    big = small.scaled(w, h, Qt.AspectRatioMode.KeepAspectRatioByExpanding, Qt.TransformationMode.SmoothTransformation)
+    return big.copy((big.width() - w) // 2, (big.height() - h) // 2, w, h)
+
+
 def paint_clock(p: QPainter, r: QRectF, style: str, now: datetime, accent: QColor,
                 use_24h: bool, show_date: bool = True):
     """Draws one of the clock faces inside `r`. Shared by the widget and the Lock Clock."""
@@ -267,8 +303,16 @@ def paint_clock(p: QPainter, r: QRectF, style: str, now: datetime, accent: QColo
         side = min(W, H - date_h) * 0.96
         c = QPointF(r.center().x(), r.top() + (H - date_h) / 2.0)
         rad = side / 2.0
+        glow = QRadialGradient(c, rad * 1.08)
+        ga = QColor(accent)
+        ga.setAlpha(60)
+        glow.setColorAt(0.85, ga)
+        glow.setColorAt(1.0, QColor(0, 0, 0, 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(glow)
+        p.drawEllipse(c, rad * 1.08, rad * 1.08)
         p.setPen(QPen(QColor(255, 255, 255, 45), max(1.0, side * 0.006)))
-        p.setBrush(QColor(12, 12, 18, 150))
+        p.setBrush(QColor(12, 12, 18, 170))
         p.drawEllipse(c, rad, rad)
         for i in range(60):
             a = math.radians(i * 6)
@@ -370,10 +414,27 @@ def _draw_media_icon(p: QPainter, kind: str, rect: QRectF, color: QColor):
         p.drawRoundedRect(QRectF(cx - s * 0.26, cy - s * 0.26, s * 0.12, s * 0.52), 1.5, 1.5)
 
 
-# ── shared music state ───────────────────────────────────────────────────────
+def _draw_eq(p: QPainter, rect: QRectF, color: QColor, playing: bool):
+    """Four little bouncing bars (flat when paused)."""
+    t = time.monotonic()
+    n = 4
+    bw = rect.width() / (n * 1.8)
+    p.setPen(Qt.PenStyle.NoPen)
+    p.setBrush(color)
+    for i in range(n):
+        if playing:
+            k = 0.35 + 0.65 * abs(math.sin(t * (3.1 + i * 1.7) + i * 1.3))
+        else:
+            k = 0.22
+        bh = rect.height() * k
+        x = rect.left() + i * bw * 1.8
+        p.drawRoundedRect(QRectF(x, rect.bottom() - bh, bw, bh), bw / 2, bw / 2)
+
+
+# ── shared state: music + weather ────────────────────────────────────────────
 
 class MediaModel(QObject):
-    """Polls MediaService only while a music widget or the Lock Clock is showing."""
+    """Polls MediaService only while something that shows music needs it."""
     changed = Signal()
 
     def __init__(self, parent=None):
@@ -381,6 +442,7 @@ class MediaModel(QObject):
         self._svc = None
         self.info = None
         self.art: Optional[QPixmap] = None
+        self.art_image: Optional[QImage] = None
         self.accent: Optional[QColor] = None
         self._art_key = ""
         self._users = 0
@@ -407,12 +469,22 @@ class MediaModel(QObject):
             self._timer.stop()
 
     @property
+    def art_key(self) -> str:
+        return self._art_key
+
+    @property
     def has_media(self) -> bool:
         return bool(self.info is not None and self.info.has_media)
 
     @property
     def playing(self) -> bool:
         return bool(self.has_media and self.info.is_playing)
+
+    @property
+    def track_key(self) -> str:
+        if not self.has_media:
+            return ""
+        return f"{self.info.title}|{self.info.artist}|{self._art_key}"
 
     def progress(self) -> Tuple[float, float]:
         if not self.has_media:
@@ -428,10 +500,11 @@ class MediaModel(QObject):
             key = f"{info.title}|{info.artist}|{len(info.thumbnail_bytes)}"
         if key != self._art_key:
             self._art_key = key
-            self.art, self.accent = None, None
+            self.art, self.art_image, self.accent = None, None, None
             if key:
                 img = QImage.fromData(info.thumbnail_bytes)
                 if not img.isNull():
+                    self.art_image = img
                     self.art = QPixmap.fromImage(img.scaled(
                         320, 320, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
                         Qt.TransformationMode.SmoothTransformation))
@@ -454,20 +527,67 @@ class MediaModel(QObject):
         QTimer.singleShot(350, self.refresh)
         QTimer.singleShot(1200, self.refresh)
 
+    def seek(self, frac: float):
+        svc = self.service()
+        _, dur = self.progress()
+        if svc and dur > 0:
+            try:
+                svc.seek_to(max(0.0, min(1.0, frac)) * dur)
+            except Exception:
+                pass
+            QTimer.singleShot(400, self.refresh)
+
+    def volume(self, up: bool):
+        svc = self.service()
+        if svc:
+            try:
+                svc.volume_up() if up else svc.volume_down()
+            except Exception:
+                pass
+
+
+class WeatherModel:
+    """Reads the shared WeatherService; returns nothing until real weather has arrived."""
+
+    def __init__(self):
+        self._svc = None
+
+    def text(self) -> str:
+        if self._svc is None:
+            try:
+                from weather_service import WeatherService
+                self._svc = WeatherService.get_instance()
+                try:
+                    from settings import Settings
+                    loc = Settings().weather_location
+                    if loc:
+                        self._svc.set_location(loc)
+                except Exception:
+                    pass
+            except Exception:
+                self._svc = False
+        if not self._svc:
+            return ""
+        w = self._svc.current_weather
+        if w is None or (w.temp_c == 24 and w.condition == "Clear Sky" and w.humidity == "60%"):
+            return ""        # still the built-in placeholder, not real data
+        glyph = WEATHER_GLYPHS.get(getattr(w, "icon_type", ""), "")
+        return f"{glyph}  {w.temp_c}°  {w.condition}".strip()
+
 
 def paint_media_card(p: QPainter, r: QRectF, model: MediaModel, accent: QColor,
                      hover: str = "", large: bool = False, glass: bool = True) -> Dict[str, QRectF]:
-    """Draws the now-playing card; returns hit rects for prev / play / next."""
+    """Draws the now-playing card; returns hit rects for prev / play / next / seek."""
     h = r.height()
     rad = h * 0.16
     a = model.accent or accent
     if glass:
-        p.setPen(QPen(QColor(255, 255, 255, 26), 1.0))
-        p.setBrush(QColor(255, 255, 255, 24) if large else QColor(16, 16, 22, 220))
+        p.setPen(QPen(QColor(255, 255, 255, 30), 1.0))
+        p.setBrush(QColor(255, 255, 255, 22) if large else QColor(16, 16, 22, 222))
         p.drawRoundedRect(r, rad, rad)
         g = QLinearGradient(r.topLeft(), r.topRight())
         tint = QColor(a)
-        tint.setAlpha(70)
+        tint.setAlpha(80 if large else 70)
         g.setColorAt(0.0, tint)
         g.setColorAt(0.7, QColor(0, 0, 0, 0))
         p.setPen(Qt.PenStyle.NoPen)
@@ -476,6 +596,15 @@ def paint_media_card(p: QPainter, r: QRectF, model: MediaModel, accent: QColor,
 
     pad = h * 0.13
     art_r = QRectF(r.left() + pad, r.top() + pad, h - 2 * pad, h - 2 * pad)
+    if model.playing:                         # soft glow in the album colour
+        glow = QRadialGradient(art_r.center(), art_r.width() * 0.85)
+        gc = QColor(a)
+        gc.setAlpha(110)
+        glow.setColorAt(0.55, gc)
+        glow.setColorAt(1.0, QColor(0, 0, 0, 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(glow)
+        p.drawEllipse(art_r.center(), art_r.width() * 0.85, art_r.width() * 0.85)
     clip = QPainterPath()
     clip.addRoundedRect(art_r, h * 0.1, h * 0.1)
     p.save()
@@ -500,8 +629,12 @@ def paint_media_card(p: QPainter, r: QRectF, model: MediaModel, accent: QColor,
     title = info.display_title() if info else "Not playing"
     artist = info.display_artist() if info else "Play something to see it here"
 
-    _draw_text(p, QRectF(tx, r.top() + h * 0.12, tw, h * 0.12), app.upper(),
-               _font(h * 0.075, QFont.Weight.Bold, "Segoe UI"), a,
+    eq_w = h * 0.1
+    if info:
+        _draw_eq(p, QRectF(r.right() - pad - eq_w, r.top() + h * 0.12, eq_w, h * 0.1), a, model.playing)
+    label = ("NOW PLAYING · " if model.playing else "PAUSED · ") + app.upper() if info else "MUSIC"
+    _draw_text(p, QRectF(tx, r.top() + h * 0.11, tw - eq_w - 6, h * 0.12), label,
+               _font(h * 0.072, QFont.Weight.Bold, "Segoe UI"), a,
                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, shadow=False, elide=True)
     _draw_text(p, QRectF(tx, r.top() + h * 0.24, tw, h * 0.18), title,
                _font(h * 0.13, QFont.Weight.Bold, "Segoe UI"), QColor(255, 255, 255, 245),
@@ -511,15 +644,20 @@ def paint_media_card(p: QPainter, r: QRectF, model: MediaModel, accent: QColor,
                Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, shadow=False, elide=True)
 
     pos, dur = model.progress()
+    seek_hover = hover == "seek"
     bar_y = r.top() + h * 0.6
-    bar = QRectF(tx, bar_y, tw, max(2.0, h * 0.025))
+    bh = max(2.0, h * (0.035 if seek_hover else 0.025))
+    bar = QRectF(tx, bar_y - (bh - max(2.0, h * 0.025)) / 2, tw, bh)
     p.setPen(Qt.PenStyle.NoPen)
     p.setBrush(QColor(255, 255, 255, 40))
-    p.drawRoundedRect(bar, bar.height() / 2, bar.height() / 2)
+    p.drawRoundedRect(bar, bh / 2, bh / 2)
     if dur > 0:
-        done = QRectF(bar.left(), bar.top(), bar.width() * min(1.0, pos / dur), bar.height())
-        p.setBrush(QColor(255, 255, 255, 230))
-        p.drawRoundedRect(done, bar.height() / 2, bar.height() / 2)
+        frac = min(1.0, pos / dur)
+        done = QRectF(bar.left(), bar.top(), bar.width() * frac, bh)
+        p.setBrush(QColor(255, 255, 255, 235))
+        p.drawRoundedRect(done, bh / 2, bh / 2)
+        if seek_hover:
+            p.drawEllipse(QPointF(done.right(), bar.center().y()), bh * 1.6, bh * 1.6)
     btn_cy = r.top() + h * 0.79
     if large and dur > 0:
         tf = _font(h * 0.07, QFont.Weight.DemiBold, "Segoe UI")
@@ -545,7 +683,16 @@ def paint_media_card(p: QPainter, r: QRectF, model: MediaModel, accent: QColor,
             p.drawEllipse(br.center(), br.width() * 0.85, br.height() * 0.85)
         kind = ("pause" if model.playing else "play") if name == "play" else name
         _draw_media_icon(p, kind, br, QColor(255, 255, 255, 240))
+    if dur > 0:
+        rects["seek"] = QRectF(bar.left(), bar.center().y() - h * 0.06, bar.width(), h * 0.12)
     return rects
+
+
+def _seek_frac(rects: Dict[str, QRectF], pos: QPointF) -> float:
+    r = rects.get("seek")
+    if r is None or r.width() <= 0:
+        return 0.0
+    return (pos.x() - r.left()) / r.width()
 
 
 # ── desktop widgets ──────────────────────────────────────────────────────────
@@ -565,7 +712,10 @@ class _DesktopWidget(QWidget):
         self._press_pos: Optional[QPoint] = None
         self._dragged = False
 
-    # placement
+    @property
+    def scale(self) -> float:
+        return SIZES[self._mgr.cfg["size"]][1]
+
     def default_pos(self) -> QPoint:
         raise NotImplementedError
 
@@ -578,6 +728,9 @@ class _DesktopWidget(QWidget):
                 return
         self.move(self.default_pos())
 
+    def apply_size(self):
+        pass
+
     # dragging (anything moved less than a few px counts as a click)
     def mousePressEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton:
@@ -586,11 +739,14 @@ class _DesktopWidget(QWidget):
             self._dragged = False
 
     def mouseMoveEvent(self, e):
-        if self._press is not None and not self._mgr.cfg.get("locked"):
+        if self._press is not None and self.can_drag_from(e.position()):
             delta = e.globalPosition().toPoint() - self._press
             if self._dragged or delta.manhattanLength() > 5:
                 self._dragged = True
                 self.move(self._press_pos + delta)
+
+    def can_drag_from(self, pos: QPointF) -> bool:
+        return True
 
     def mouseReleaseEvent(self, e):
         if self._press is None:
@@ -618,21 +774,31 @@ class _DesktopWidget(QWidget):
 
 class ClockWidget(_DesktopWidget):
     KEY = "clock"
-    SIZES = {"bold": (240, 270), "digital": (380, 160), "analog": (240, 275), "minimal": (380, 170)}
+    BASE = {"bold": (240, 270), "digital": (380, 160), "analog": (240, 275), "minimal": (380, 170)}
 
     def __init__(self, manager):
         super().__init__(manager)
         self._last_paint_key = None
         self._timer = QTimer(self)
         self._timer.timeout.connect(self._tick)
-        self.apply_style()
+        self.apply_size()
 
     @property
     def style(self) -> str:
         return self._mgr.cfg["clock"]["style"]
 
-    def apply_style(self):
-        self.setFixedSize(*self.SIZES.get(self.style, self.SIZES["bold"]))
+    @property
+    def show_weather(self) -> bool:
+        return bool(self._mgr.cfg["clock"].get("weather"))
+
+    def apply_size(self):
+        w, h = self.BASE.get(self.style, self.BASE["bold"])
+        if self.show_weather:
+            h += 30
+        if self._mgr.cfg["clock"].get("glass"):
+            w, h = w + 24, h + 20
+        k = self.scale
+        self.setFixedSize(int(w * k), int(h * k))
         self.update()
 
     def default_pos(self) -> QPoint:
@@ -661,11 +827,23 @@ class ClockWidget(_DesktopWidget):
         now = datetime.now()
         self._last_paint_key = (now.second if self.style in ("digital", "analog") else now.minute,
                                 now.minute, self.style)
+        k = self.scale
         p = QPainter(self)
         p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing)
         self.paint_hit_area(p)
-        paint_clock(p, QRectF(self.rect()).adjusted(8, 8, -8, -8), self.style, now,
-                    self._mgr.accent, self._mgr.cfg["use_24h"])
+        r = QRectF(self.rect()).adjusted(8 * k, 8 * k, -8 * k, -8 * k)
+        if self._mgr.cfg["clock"].get("glass"):
+            p.setPen(QPen(QColor(255, 255, 255, 28), 1.0))
+            p.setBrush(QColor(14, 14, 20, 165))
+            p.drawRoundedRect(QRectF(self.rect()).adjusted(1, 1, -1, -1), 26 * k, 26 * k)
+            r = r.adjusted(12 * k, 10 * k, -12 * k, -10 * k)
+        if self.show_weather:
+            wr = QRectF(r.left(), r.bottom() - 26 * k, r.width(), 26 * k)
+            r = r.adjusted(0, 0, 0, -30 * k)
+            txt = self._mgr.weather.text()
+            if txt:
+                _draw_text(p, wr, txt, _font(15 * k, QFont.Weight.DemiBold, "Segoe UI"), QColor(255, 255, 255, 200))
+        paint_clock(p, r, self.style, now, self._mgr.accent, self._mgr.cfg["use_24h"])
         p.end()
 
 
@@ -674,10 +852,17 @@ class NowPlayingWidget(_DesktopWidget):
 
     def __init__(self, manager):
         super().__init__(manager)
-        self.setFixedSize(380, 128)
         self._hover = ""
         self._btns: Dict[str, QRectF] = {}
-        manager.media.changed.connect(self.update)
+        self._anim = QTimer(self)                  # equalizer animation, only while playing
+        self._anim.timeout.connect(self.update)
+        manager.media.changed.connect(self._media_changed)
+        self.apply_size()
+
+    def apply_size(self):
+        k = self.scale
+        self.setFixedSize(int(380 * k), int(128 * k))
+        self.update()
 
     def default_pos(self) -> QPoint:
         g = QGuiApplication.primaryScreen().availableGeometry()
@@ -685,12 +870,20 @@ class NowPlayingWidget(_DesktopWidget):
         y = (clock.y() + clock.height() + 16) if clock is not None and clock.isVisible() else g.top() + 360
         return QPoint(g.right() - self.width() - 40, y)
 
+    def _media_changed(self):
+        playing = self._mgr.media.playing and self.isVisible()
+        if playing and not self._anim.isActive():
+            self._anim.start(140)
+        elif not playing:
+            self._anim.stop()
+        self.update()
+
     def showEvent(self, e):
-        self._mgr.media.acquire()
         super().showEvent(e)
+        self._media_changed()
 
     def hideEvent(self, e):
-        self._mgr.media.release()
+        self._anim.stop()
         super().hideEvent(e)
 
     def _hit(self, pos: QPointF) -> str:
@@ -698,6 +891,9 @@ class NowPlayingWidget(_DesktopWidget):
             if r.adjusted(-6, -6, 6, 6).contains(pos):
                 return name
         return ""
+
+    def can_drag_from(self, pos: QPointF) -> bool:
+        return self._hit(pos) != "seek"
 
     def mouseMoveEvent(self, e):
         super().mouseMoveEvent(e)
@@ -712,9 +908,14 @@ class NowPlayingWidget(_DesktopWidget):
             self._hover = ""
             self.update()
 
+    def wheelEvent(self, e):
+        self._mgr.media.volume(e.angleDelta().y() > 0)
+
     def clicked(self, pos):
         btn = self._hit(pos)
-        if btn:
+        if btn == "seek":
+            self._mgr.media.seek(_seek_frac(self._btns, pos))
+        elif btn:
             self._mgr.media.command(btn)
 
     def paintEvent(self, e):
@@ -729,6 +930,8 @@ class NowPlayingWidget(_DesktopWidget):
 # ── Lock Clock (full-screen standby face) ────────────────────────────────────
 
 class LockClock(QWidget):
+    FADE_S = 0.7
+
     def __init__(self, manager: "DesktopWidgetManager"):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
                          | Qt.WindowType.WindowStaysOnTopHint)
@@ -737,18 +940,23 @@ class LockClock(QWidget):
         self.setMouseTracking(True)
         self.setCursor(Qt.CursorShape.ArrowCursor)
         self._bg: Optional[QPixmap] = None
+        self._bg_old: Optional[QPixmap] = None
         self._bg_key = None
+        self._fade_t0 = 0.0
         self._btns: Dict[str, QRectF] = {}
+        self._card = QRectF()
         self._clock_rect = QRectF()
         self._hover = ""
         self._closing = False
-        self._timer = QTimer(self)
+        self._timer = QTimer(self)               # clock: once a second
         self._timer.timeout.connect(self.update)
+        self._anim = QTimer(self)                # equalizer + crossfade frames
+        self._anim.timeout.connect(self._anim_frame)
         self._fade = QPropertyAnimation(self, b"windowOpacity", self)
         self._fade.setDuration(260)
         self._fade.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._fade.finished.connect(self._fade_done)
-        manager.media.changed.connect(self.update)
+        manager.media.changed.connect(self._media_changed)
 
     def open(self):
         if self.isVisible() and not self._closing:
@@ -756,6 +964,7 @@ class LockClock(QWidget):
         screen = QGuiApplication.screenAt(QCursor.pos()) or QGuiApplication.primaryScreen()
         self.setGeometry(screen.geometry())
         self._bg_key = None
+        self._bg_old = None
         self._closing = False
         self.setWindowOpacity(0.0)
         self.show()
@@ -780,17 +989,35 @@ class LockClock(QWidget):
         if self._closing:
             self.hide()
             self._closing = False
-            self._bg = None        # free the full-screen background while hidden
+            self._bg = self._bg_old = None        # free the full-screen backgrounds while hidden
 
     def showEvent(self, e):
         self._mgr.media.acquire()
         self._timer.start(1000)
         super().showEvent(e)
+        self._media_changed()
 
     def hideEvent(self, e):
         self._mgr.media.release()
         self._timer.stop()
+        self._anim.stop()
         super().hideEvent(e)
+
+    def _media_changed(self):
+        if not self.isVisible():
+            return
+        if self._mgr.media.playing and not self._anim.isActive():
+            self._anim.start(90)
+        self.update()
+
+    def _anim_frame(self):
+        fading = time.monotonic() - self._fade_t0 < self.FADE_S
+        if fading:
+            self.update()
+        elif self._mgr.media.playing:
+            self.update(self._card.toAlignedRect().adjusted(-4, -4, 4, 4))
+        else:
+            self._anim.stop()
 
     # input: buttons act, the clock cycles styles, anything else dismisses
     def _hit(self, pos: QPointF) -> str:
@@ -803,63 +1030,75 @@ class LockClock(QWidget):
         hv = self._hit(e.position())
         if hv != self._hover:
             self._hover = hv
-            self.update()
+            self.setCursor(Qt.CursorShape.PointingHandCursor if hv else Qt.CursorShape.ArrowCursor)
+            self.update(self._card.toAlignedRect().adjusted(-4, -4, 4, 4))
 
     def mouseReleaseEvent(self, e):
         btn = self._hit(e.position())
-        if btn:
+        if btn == "seek":
+            self._mgr.media.seek(_seek_frac(self._btns, e.position()))
+        elif btn:
             self._mgr.media.command(btn)
         elif self._clock_rect.contains(e.position()):
             self._mgr.cycle_lock_style()
             self.update()
-        else:
+        elif not self._card.contains(e.position()):
             self.dismiss()
 
     def keyPressEvent(self, e):
-        if e.key() == Qt.Key.Key_MediaPlay or e.key() == Qt.Key.Key_MediaTogglePlayPause:
+        k = e.key()
+        if k in (Qt.Key.Key_Space, Qt.Key.Key_MediaPlay, Qt.Key.Key_MediaTogglePlayPause):
             self._mgr.media.command("play")
-            return
-        self.dismiss()
+        elif k in (Qt.Key.Key_Left, Qt.Key.Key_MediaPrevious):
+            self._mgr.media.command("prev")
+        elif k in (Qt.Key.Key_Right, Qt.Key.Key_MediaNext):
+            self._mgr.media.command("next")
+        elif k == Qt.Key.Key_Up:
+            self._mgr.media.volume(True)
+        elif k == Qt.Key.Key_Down:
+            self._mgr.media.volume(False)
+        else:
+            self.dismiss()
 
     def wheelEvent(self, e):
-        self.dismiss()
+        if self._card.contains(e.position()):
+            self._mgr.media.volume(e.angleDelta().y() > 0)
+        else:
+            self.dismiss()
 
     # drawing
     def _background(self) -> QPixmap:
-        """Blurred album art while music plays, else the blurred wallpaper."""
+        """Blurred album art while music plays, else the blurred wallpaper; crossfades on change."""
         m = self._mgr.media
-        key = (self.size().width(), self.size().height(), m._art_key if m.art is not None else "")
+        key = (self.width(), self.height(), m.art_key if m.art_image is not None else "")
         if self._bg is not None and key == self._bg_key:
             return self._bg
-        src = None
-        if m.art is not None:
-            src = m.art.toImage()
-        else:
+        src = m.art_image
+        if src is None:
             path = _wallpaper_path()
             if path and os.path.exists(path):
                 img = QImage(path)
-                if not img.isNull():
-                    src = img
+                src = None if img.isNull() else img
         out = QPixmap(self.size())
         out.fill(QColor(8, 8, 12))
-        if src is not None:
-            # Scaling down hard then back up is a cheap, good-looking blur.
-            small = src.scaled(48, 48, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                               Qt.TransformationMode.SmoothTransformation)
-            small = small.scaled(12, 12, Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                                 Qt.TransformationMode.SmoothTransformation)
-            big = small.scaled(self.size(), Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                               Qt.TransformationMode.SmoothTransformation)
-            p = QPainter(out)
-            p.drawImage(QPointF((out.width() - big.width()) / 2, (out.height() - big.height()) / 2), big)
-            p.end()
         p = QPainter(out)
+        if src is not None:
+            p.drawImage(0, 0, _blurred(src, out.width(), out.height()))
         g = QLinearGradient(0, 0, 0, out.height())
         g.setColorAt(0.0, QColor(0, 0, 0, 120))
         g.setColorAt(0.5, QColor(0, 0, 0, 90))
-        g.setColorAt(1.0, QColor(0, 0, 0, 190))
+        g.setColorAt(1.0, QColor(0, 0, 0, 200))
         p.fillRect(out.rect(), g)
+        vig = QRadialGradient(QPointF(out.width() / 2, out.height() / 2), max(out.width(), out.height()) * 0.7)
+        vig.setColorAt(0.6, QColor(0, 0, 0, 0))
+        vig.setColorAt(1.0, QColor(0, 0, 0, 120))
+        p.fillRect(out.rect(), vig)
         p.end()
+        if self._bg is not None and self.isVisible():
+            self._bg_old = self._bg
+            self._fade_t0 = time.monotonic()
+            if not self._anim.isActive():
+                self._anim.start(30)
         self._bg, self._bg_key = out, key
         return out
 
@@ -868,33 +1107,262 @@ class LockClock(QWidget):
         p = QPainter(self)
         p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing
                          | QPainter.RenderHint.SmoothPixmapTransform)
-        p.drawPixmap(0, 0, self._background())
+        bg = self._background()
+        t = (time.monotonic() - self._fade_t0) / self.FADE_S
+        if self._bg_old is not None and t < 1.0:
+            p.drawPixmap(0, 0, self._bg_old)
+            p.setOpacity(max(0.0, t))
+            p.drawPixmap(0, 0, bg)
+            p.setOpacity(1.0)
+        else:
+            self._bg_old = None
+            p.drawPixmap(0, 0, bg)
         accent = self._mgr.media.accent or self._mgr.accent
         style = self._mgr.cfg["lock"]["style"]
+        now = datetime.now()
 
-        # status line
+        # status line: greeting left, battery right
+        status_font = _font(17, QFont.Weight.DemiBold, "Segoe UI")
+        _draw_text(p, QRectF(36, 24, W / 2, 30), _greeting(now), status_font, QColor(255, 255, 255, 210),
+                   Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
         bat = _battery()
         if bat:
             pct, charging = bat
-            _draw_text(p, QRectF(W - 220, 24, 190, 30), f"{pct}%{'  ⚡' if charging else ''}",
-                       _font(17, QFont.Weight.DemiBold, "Segoe UI"), QColor(255, 255, 255, 210),
-                       Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            _draw_text(p, QRectF(W - 236, 24, 200, 30), f"{pct}%{'  ⚡' if charging else ''}", status_font,
+                       QColor(255, 255, 255, 210), Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
-        # clock
+        # clock + weather
         cw = min(W * 0.62, 760 if style in ("digital", "minimal") else 440)
-        ch = H * (0.42 if style in ("bold", "analog") else 0.3)
-        self._clock_rect = QRectF((W - cw) / 2, H * 0.1, cw, ch)
-        paint_clock(p, self._clock_rect, style, datetime.now(), accent, self._mgr.cfg["use_24h"])
+        ch = H * (0.40 if style in ("bold", "analog") else 0.3)
+        self._clock_rect = QRectF((W - cw) / 2, H * 0.09, cw, ch)
+        paint_clock(p, self._clock_rect, style, now, accent, self._mgr.cfg["use_24h"])
+        y = self._clock_rect.bottom() + H * 0.012
+        weather = self._mgr.weather.text()
+        if weather:
+            _draw_text(p, QRectF(0, y, W, 34), weather, _font(20, QFont.Weight.DemiBold, "Segoe UI"),
+                       QColor(255, 255, 255, 200))
+            y += 34
 
         # music card
-        card_h = max(140.0, min(170.0, H * 0.16))
-        card_w = min(W * 0.8, card_h * 3.9)
-        card = QRectF((W - card_w) / 2, self._clock_rect.bottom() + H * 0.07, card_w, card_h)
-        self._btns = paint_media_card(p, card, self._mgr.media, accent, self._hover, large=True)
+        card_h = max(150.0, min(185.0, H * 0.17))
+        card_w = min(W * 0.82, card_h * 3.9)
+        self._card = QRectF((W - card_w) / 2, y + H * 0.05, card_w, card_h)
+        self._btns = paint_media_card(p, self._card, self._mgr.media, accent, self._hover, large=True)
 
-        _draw_text(p, QRectF(0, H - 70, W, 30), "Click anywhere or press a key to close  ·  Tap the clock to change its style",
-                   _font(13, QFont.Weight.Normal, "Segoe UI"), QColor(255, 255, 255, 120))
+        _draw_text(p, QRectF(0, H - 70, W, 30),
+                   "Space play/pause  ·  ← → skip  ·  scroll on the card for volume  ·  "
+                   "tap the clock for a new style  ·  click anywhere else to close",
+                   _font(13, QFont.Weight.Normal, "Segoe UI"), QColor(255, 255, 255, 115))
         p.end()
+
+
+# ── Windows lock screen picture ──────────────────────────────────────────────
+
+def _run_winrt(coro_factory, timeout: float = 8.0) -> bool:
+    """Runs a WinRT coroutine on its own thread (the Qt thread is STA) and waits for it."""
+    result = {"ok": False}
+
+    def worker():
+        try:
+            asyncio.run(coro_factory())
+            result["ok"] = True
+        except Exception as e:
+            result["err"] = e
+
+    t = threading.Thread(target=worker, daemon=True, name="LockScreenArt")
+    t.start()
+    t.join(timeout)
+    if "err" in result:
+        print(f"[desktop_widgets] lock screen: {result['err']}")
+    return result["ok"]
+
+
+async def _ls_set_file(path: str):
+    from winsdk.windows.storage import StorageFile
+    from winsdk.windows.system.userprofile import LockScreen
+    f = await StorageFile.get_file_from_path_async(path)
+    await LockScreen.set_image_file_async(f)
+
+
+async def _ls_backup(path: str):
+    from winsdk.windows.storage.streams import Buffer, InputStreamOptions
+    from winsdk.windows.system.userprofile import LockScreen
+    s = LockScreen.get_image_stream()
+    if s is None or not s.size:
+        raise RuntimeError("no current lock screen image")
+    buf = Buffer(s.size)
+    r = await s.read_async(buf, s.size, InputStreamOptions.NONE)
+    data = bytes(memoryview(r))
+    with open(path, "wb") as f:
+        f.write(data)
+
+
+class LockScreenArt(QObject):
+    """Shows the current song on the Windows lock screen by swapping its picture."""
+    RESTORE_AFTER_MS = 90_000          # put the user's picture back this long after music stops
+
+    def __init__(self, manager: "DesktopWidgetManager"):
+        super().__init__(manager)
+        self._mgr = manager
+        self._key = ""
+        self._flip = 0
+        self._debounce = QTimer(self)
+        self._debounce.setSingleShot(True)
+        self._debounce.timeout.connect(self._apply)
+        self._idle = QTimer(self)
+        self._idle.setSingleShot(True)
+        self._idle.timeout.connect(self.restore)
+        manager.media.changed.connect(self._on_media)
+        app = QApplication.instance()
+        if app is not None:
+            app.aboutToQuit.connect(self.restore)
+        if self.enabled:
+            manager.media.acquire()
+        elif self.applied:
+            QTimer.singleShot(2000, self.restore)      # left over from a crash: put the picture back
+
+    @property
+    def cfg(self) -> dict:
+        return self._mgr.cfg["winlock"]
+
+    @property
+    def enabled(self) -> bool:
+        return bool(self.cfg.get("enabled"))
+
+    @property
+    def applied(self) -> bool:
+        return bool(self.cfg.get("applied"))
+
+    @property
+    def backup_file(self) -> Path:
+        return LOCKSCREEN_DIR / "original_lockscreen.img"
+
+    def set_enabled(self, on: bool) -> bool:
+        if on == self.enabled:
+            return True
+        if on:
+            LOCKSCREEN_DIR.mkdir(parents=True, exist_ok=True)
+            # Back up the user's picture, unless our own picture is the one showing now.
+            if not self.applied and not _run_winrt(lambda: _ls_backup(str(self.backup_file))):
+                return False
+            self.cfg["enabled"] = True
+            self._key = ""
+            self._mgr.media.acquire()
+            self._mgr.save()
+            self._on_media()
+        else:
+            self.cfg["enabled"] = False
+            self._debounce.stop()
+            self._idle.stop()
+            self._mgr.media.release()
+            self.restore()
+            self._mgr.save()
+        return True
+
+    def _on_media(self):
+        if not self.enabled:
+            return
+        m = self._mgr.media
+        if m.playing:
+            self._idle.stop()
+            if m.track_key != self._key:
+                self._key = m.track_key
+                self._debounce.start(2500)          # skip past quick track flips
+        elif self.applied and not self._idle.isActive():
+            self._idle.start(self.RESTORE_AFTER_MS)
+
+    def _apply(self):
+        m = self._mgr.media
+        if not self.enabled or not m.playing:
+            return
+        screen = QGuiApplication.primaryScreen()
+        g = screen.geometry()
+        dpr = screen.devicePixelRatio()
+        img = self.render(int(g.width() * dpr), int(g.height() * dpr))
+        # Windows caches the picture by file name, so alternate between two files.
+        self._flip ^= 1
+        path = LOCKSCREEN_DIR / f"now_playing_{self._flip}.png"
+        LOCKSCREEN_DIR.mkdir(parents=True, exist_ok=True)
+        img.save(str(path), "PNG")
+        if _run_winrt(lambda: _ls_set_file(str(path))):
+            self.cfg["applied"] = True
+            self._mgr.save()
+
+    def restore(self):
+        if not self.applied:
+            return
+        if self.backup_file.exists() and _run_winrt(lambda: _ls_set_file(str(self.backup_file))):
+            self.cfg["applied"] = False
+            self._key = ""
+            self._mgr._write()         # write now: this also runs while the app is quitting
+
+    def render(self, W: int, H: int) -> QImage:
+        """Blurred cover background with a big track card below where Windows draws its clock."""
+        m = self._mgr.media
+        accent = m.accent or self._mgr.accent
+        img = QImage(W, H, QImage.Format.Format_RGB32)
+        img.fill(QColor(10, 10, 14))
+        p = QPainter(img)
+        p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.TextAntialiasing
+                         | QPainter.RenderHint.SmoothPixmapTransform)
+        if m.art_image is not None:
+            p.drawImage(0, 0, _blurred(m.art_image, W, H))
+        g = QLinearGradient(0, 0, 0, H)
+        g.setColorAt(0.0, QColor(0, 0, 0, 110))
+        g.setColorAt(0.45, QColor(0, 0, 0, 80))
+        g.setColorAt(1.0, QColor(0, 0, 0, 190))
+        p.fillRect(img.rect(), g)
+
+        art = H * 0.26
+        info = m.info
+        title = info.display_title() if info else ""
+        artist = info.display_artist() if info else ""
+        app = (info.app_name or "Media").upper() if info else ""
+        tf = _font(H * 0.05, QFont.Weight.Bold, "Segoe UI")
+        af = _font(H * 0.03, QFont.Weight.Normal, "Segoe UI")
+        lf = _font(H * 0.019, QFont.Weight.Bold, "Segoe UI")
+        text_w = min(W * 0.42, max(QFontMetrics(tf).horizontalAdvance(title),
+                                   QFontMetrics(af).horizontalAdvance(artist), H * 0.3) * 1.08 + H * 0.02)
+        gap = H * 0.04
+        total = art + gap + text_w
+        x0 = (W - total) / 2
+        y0 = H * 0.5
+        art_r = QRectF(x0, y0, art, art)
+
+        glow = QRadialGradient(art_r.center(), art * 0.9)
+        gc = QColor(accent)
+        gc.setAlpha(120)
+        glow.setColorAt(0.5, gc)
+        glow.setColorAt(1.0, QColor(0, 0, 0, 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(glow)
+        p.drawEllipse(art_r.center(), art * 0.9, art * 0.9)
+        clip = QPainterPath()
+        clip.addRoundedRect(art_r, art * 0.08, art * 0.08)
+        p.save()
+        p.setClipPath(clip)
+        if m.art is not None:
+            src = QRectF(m.art.rect())
+            side = min(src.width(), src.height())
+            p.drawPixmap(art_r, m.art, QRectF((src.width() - side) / 2, (src.height() - side) / 2, side, side))
+        else:
+            gg = QLinearGradient(art_r.topLeft(), art_r.bottomRight())
+            gg.setColorAt(0, accent)
+            gg.setColorAt(1, QColor(accent).darker(260))
+            p.fillRect(art_r, gg)
+            _draw_text(p, art_r, "♪", _font(art * 0.5, QFont.Weight.Bold, "Segoe UI Symbol"), QColor(255, 255, 255))
+        p.restore()
+
+        tx = art_r.right() + gap
+        cy = art_r.center().y()
+        align = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter
+        _draw_text(p, QRectF(tx, cy - H * 0.09, text_w, H * 0.03), f"NOW PLAYING · {app}", lf, accent, align)
+        _draw_text(p, QRectF(tx, cy - H * 0.055, text_w, H * 0.065), title, tf, QColor(255, 255, 255), align, elide=True)
+        _draw_text(p, QRectF(tx, cy + H * 0.012, text_w, H * 0.045), artist, af, QColor(255, 255, 255, 190),
+                   align, elide=True)
+        _draw_eq(p, QRectF(tx, cy + H * 0.075, H * 0.04, H * 0.03), accent, True)
+        p.end()
+        return img
 
 
 # ── manager ──────────────────────────────────────────────────────────────────
@@ -904,6 +1372,7 @@ class DesktopWidgetManager(QObject):
         super().__init__(parent)
         self.cfg = _load_config()
         self.media = MediaModel(self)
+        self.weather = WeatherModel()
         self.clock: Optional[ClockWidget] = None
         self.music: Optional[NowPlayingWidget] = None
         self.lock_clock = LockClock(self)
@@ -917,9 +1386,14 @@ class DesktopWidgetManager(QObject):
         self._idle_timer = QTimer(self)                 # opens the Lock Clock after idle
         self._idle_timer.timeout.connect(self._check_idle)
         self._idle_timer.start(15000)
+        self._weather_timer = QTimer(self)              # weather line on the clock widget
+        self._weather_timer.timeout.connect(lambda: self.clock is not None and self.clock.update())
+        self._weather_timer.start(60000)
 
+        self.media.changed.connect(self._sync_music_visibility)
         self.set_enabled("clock", self.cfg["clock"]["enabled"], save=False)
         self.set_enabled("music", self.cfg["music"]["enabled"], save=False)
+        self.lock_screen = LockScreenArt(self)
 
     @property
     def accent(self) -> QColor:
@@ -941,18 +1415,23 @@ class DesktopWidgetManager(QObject):
     # widgets
     def set_enabled(self, key: str, on: bool, save: bool = True):
         self.cfg[key]["enabled"] = bool(on)
-        attr = "clock" if key == "clock" else "music"
-        w = getattr(self, attr)
+        w = getattr(self, key)
         if on:
             if w is None:
                 w = ClockWidget(self) if key == "clock" else NowPlayingWidget(self)
-                setattr(self, attr, w)
+                setattr(self, key, w)
                 w.place()
+                if key == "music":
+                    self.media.acquire()          # keep polling even while auto-hidden
             w.show()
+            if key == "music":
+                self._sync_music_visibility()
         elif w is not None:
             w.hide()
             w.deleteLater()
-            setattr(self, attr, None)
+            setattr(self, key, None)
+            if key == "music":
+                self.media.release()
         any_on = self.clock is not None or self.music is not None
         if any_on and not self._desk_timer.isActive():
             self._desk_timer.start(1200)
@@ -961,10 +1440,19 @@ class DesktopWidgetManager(QObject):
         if save:
             self.save()
 
+    def _sync_music_visibility(self):
+        if self.music is None:
+            return
+        want = self.media.has_media or not self.cfg["music"].get("auto_hide")
+        if want and not self.music.isVisible():
+            self.music.show()
+        elif not want and self.music.isVisible():
+            self.music.hide()
+
     def set_clock_style(self, style: str):
         self.cfg["clock"]["style"] = style
         if self.clock is not None:
-            self.clock.apply_style()
+            self.clock.apply_size()
         self.save()
 
     def cycle_clock_style(self):
@@ -976,12 +1464,34 @@ class DesktopWidgetManager(QObject):
         self.cfg["lock"]["style"] = keys[(keys.index(self.cfg["lock"]["style"]) + 1) % len(keys)]
         self.save()
 
+    def set_clock_option(self, name: str, on: bool):
+        self.cfg["clock"][name] = bool(on)
+        if self.clock is not None:
+            self.clock.apply_size()
+        self.save()
+
+    def set_size(self, size: str):
+        self.cfg["size"] = size
+        for w in (self.clock, self.music):
+            if w is not None:
+                w.apply_size()
+        self.save()
+
+    def set_auto_hide(self, on: bool):
+        self.cfg["music"]["auto_hide"] = bool(on)
+        self._sync_music_visibility()
+        self.save()
+
     def set_24h(self, on: bool):
         self.cfg["use_24h"] = bool(on)
         for w in (self.clock, self.lock_clock):
             if w is not None:
                 w.update()
         self.save()
+
+    def set_winlock(self, on: bool):
+        if not self.lock_screen.set_enabled(on):
+            print("[desktop_widgets] could not read the current lock screen picture; option left off")
 
     def reset_positions(self):
         for key, w in (("clock", self.clock), ("music", self.music)):
@@ -995,12 +1505,12 @@ class DesktopWidgetManager(QObject):
 
     # background behaviour
     def _keep_on_desktop(self):
-        widgets = [w for w in (self.clock, self.music) if w is not None]
+        widgets = [w for w in (self.clock, self.music) if w is not None and w.isVisible()]
         if not widgets or self.lock_clock.isVisible():
             return
         if _desktop_is_foreground():
             for w in widgets:
-                if not w.isVisible() or w.isMinimized():
+                if w.isMinimized():
                     w.showNormal()
                 _set_z(w, top=True)
             self._raised = True
@@ -1018,20 +1528,17 @@ class DesktopWidgetManager(QObject):
 
     # menu shared by the tray and the widgets' right-click
     def populate_menu(self, menu: QMenu):
-        def check(text, on, slot):
-            a = QAction(text, menu)
+        def check(m, text, on, slot):
+            a = QAction(text, m)
             a.setCheckable(True)
             a.setChecked(bool(on))
             a.toggled.connect(slot)
-            menu.addAction(a)
+            m.addAction(a)
 
-        check("Clock Widget", self.clock is not None, lambda on: self.set_enabled("clock", on))
-        check("Now Playing Widget", self.music is not None, lambda on: self.set_enabled("music", on))
-
-        def style_menu(title, current, setter):
+        def radio(title, options, current, setter):
             sub = menu.addMenu(title)
             grp = QActionGroup(sub)
-            for key, label in CLOCK_STYLES.items():
+            for key, label in options:
                 a = QAction(label, sub)
                 a.setCheckable(True)
                 a.setChecked(key == current)
@@ -1039,8 +1546,27 @@ class DesktopWidgetManager(QObject):
                 grp.addAction(a)
                 sub.addAction(a)
 
-        style_menu("Clock Style", self.cfg["clock"]["style"], self.set_clock_style)
-        check("24-hour Time", self.cfg["use_24h"], self.set_24h)
+        check(menu, "Clock Widget", self.clock is not None, lambda on: self.set_enabled("clock", on))
+        check(menu, "Now Playing Widget", self.music is not None, lambda on: self.set_enabled("music", on))
+
+        clock_menu = menu.addMenu("Clock Options")
+        grp = QActionGroup(clock_menu)
+        for key, label in CLOCK_STYLES.items():
+            a = QAction(label, clock_menu)
+            a.setCheckable(True)
+            a.setChecked(key == self.cfg["clock"]["style"])
+            a.triggered.connect(lambda _=False, k=key: self.set_clock_style(k))
+            grp.addAction(a)
+            clock_menu.addAction(a)
+        clock_menu.addSeparator()
+        check(clock_menu, "Show Weather", self.cfg["clock"].get("weather"),
+              lambda on: self.set_clock_option("weather", on))
+        check(clock_menu, "Glass Background", self.cfg["clock"].get("glass"),
+              lambda on: self.set_clock_option("glass", on))
+        check(clock_menu, "24-hour Time", self.cfg["use_24h"], self.set_24h)
+
+        radio("Widget Size", [(k, v[0]) for k, v in SIZES.items()], self.cfg["size"], self.set_size)
+        check(menu, "Hide Music Widget When Nothing Plays", self.cfg["music"].get("auto_hide"), self.set_auto_hide)
         menu.addSeparator()
 
         show = QAction("Show Lock Clock Now", menu)
@@ -1051,21 +1577,16 @@ class DesktopWidgetManager(QObject):
             self.cfg["lock"]["style"] = k
             self.save()
 
-        style_menu("Lock Clock Style", self.cfg["lock"]["style"], set_lock_style)
-        idle = menu.addMenu("Show Lock Clock When Idle")
-        grp = QActionGroup(idle)
-        current = int(self.cfg["lock"].get("idle_minutes") or 0)
-        for mins in IDLE_CHOICES:
-            a = QAction("Never" if mins == 0 else f"After {mins} minutes", idle)
-            a.setCheckable(True)
-            a.setChecked(mins == current)
+        radio("Lock Clock Style", list(CLOCK_STYLES.items()), self.cfg["lock"]["style"], set_lock_style)
 
-            def pick(_=False, m=mins):
-                self.cfg["lock"]["idle_minutes"] = m
-                self.save()
-            a.triggered.connect(pick)
-            grp.addAction(a)
-            idle.addAction(a)
+        def set_idle(m):
+            self.cfg["lock"]["idle_minutes"] = m
+            self.save()
+
+        radio("Show Lock Clock When Idle",
+              [(m, "Never" if m == 0 else f"After {m} minutes") for m in IDLE_CHOICES],
+              int(self.cfg["lock"].get("idle_minutes") or 0), set_idle)
+        check(menu, "Show Music on Windows Lock Screen", self.lock_screen.enabled, self.set_winlock)
         menu.addSeparator()
         reset = QAction("Reset Widget Positions", menu)
         reset.triggered.connect(self.reset_positions)
