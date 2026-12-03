@@ -136,7 +136,7 @@ class DownloadActivityMixin:
         return QRectF(w - 74.0, top, 32.0, 36.0), QRectF(w - 38.0, top, 28.0, 36.0)
 
     def _dl_button_at(self, pos: QPoint) -> Optional[str]:
-        b1, b2 = self._dl_button_rects(self.width(), self.height())
+        b1, b2 = self._dl_button_rects(self._content_w(), self.height())
         if b1.contains(pos.x(), pos.y()):
             return "dl_open" if self._dl_view == "done" else "dl_folder"
         if b2.contains(pos.x(), pos.y()):
@@ -145,7 +145,7 @@ class DownloadActivityMixin:
 
     def _dl_handle_click(self, pos: QPoint) -> bool:
         btn = self._dl_button_at(pos)
-        w, h = self.width(), self.height()
+        w, h = self._content_w(), self.height()
         if btn is None and 12 <= pos.x() <= w - 80 and 12 <= pos.y() <= h - 12:
             btn = "dl_open" if self._dl_view == "done" else "dl_folder"
         if btn is None:

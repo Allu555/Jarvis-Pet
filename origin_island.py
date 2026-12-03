@@ -259,6 +259,7 @@ from weather_service import WeatherService, WeatherInfo
 from bluetooth_service import BluetoothService, BluetoothInfo
 from phone_drop_service import PhoneDropService
 from island_downloads import DownloadActivityMixin
+from island_fx import IslandFxMixin
 try:
     from youtube_video_service import youtube_video_service
 except Exception:
@@ -1114,7 +1115,7 @@ class WindowsNotificationWatcher(QThread):
         self._running = False
 
 
-class OriginIsland(DownloadActivityMixin, QWidget):
+class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
     """
     OriginOS & Apple Dynamic Island Widget for Desktop.
     Features live music equalizer/controls, real-time weather & precision digital clock,
@@ -1145,7 +1146,7 @@ class OriginIsland(DownloadActivityMixin, QWidget):
         STATE_CALENDAR: (420, 192),
         STATE_SHELF: (420, 192),
         STATE_MAP: (400, 150),
-        STATE_CLIPBOARD: (400, 150),
+        STATE_CLIPBOARD: (400, 182),
         STATE_TOOLS: (420, 192),
         STATE_NOTIFICATION: (420, 80),
         STATE_DOWNLOAD: (420, 80),
@@ -1483,6 +1484,9 @@ class OriginIsland(DownloadActivityMixin, QWidget):
 
         # Live Activity: browser downloads (see island_downloads.py)
         self._init_download_activity()
+
+        # Polish effects: unveil sheen, cursor spotlight (see island_fx.py)
+        self._init_fx()
 
         self._notif_watcher: Optional[WindowsNotificationWatcher] = None
         try:
@@ -2496,9 +2500,10 @@ class OriginIsland(DownloadActivityMixin, QWidget):
         diff_w = self._target_w - self._anim_w
         diff_h = self._target_h - self._anim_h
 
-        # Critically damped spring (damping ratio = 1.0) guarantees zero overshoot, zero ringing, and zero micro-jitter
+        # Gently under-damped spring (damping ratio ~0.6): a small, quick
+        # Dynamic-Island-style settle bounce (~8% overshoot, settles in ~0.5 s)
         tension = 320.0
-        damping = 36.0
+        damping = 22.0
 
         if abs(diff_w) > 0.6 or abs(diff_h) > 0.6 or abs(self._vel_w) > 2.5 or abs(self._vel_h) > 2.5:
             self._is_morphing = True
@@ -2522,18 +2527,21 @@ class OriginIsland(DownloadActivityMixin, QWidget):
             new_w = max(48, int(round(self._anim_w))) if self._is_retracted else max(120, int(round(self._anim_w)))
             new_h = max(8, int(round(self._anim_h))) if self._is_retracted else max(30, int(round(self._anim_h)))
 
-            if new_w != self._current_w or new_h != self._current_h:
+            inset = self._ear_inset_for(new_h)
+            if new_w != self._current_w or new_h != self._current_h or inset != self._content_inset():
                 old_w = self._current_w
                 self._current_w = new_w
                 self._current_h = new_h
+                self._applied_inset = inset
 
                 screen = self.screen() or QGuiApplication.primaryScreen()
                 geo = screen.geometry() if screen else QRect(0, 0, 1920, 1080)
 
                 if self._position_mode == "top_notch":
-                    target_x = geo.x() + (geo.width() - new_w) // 2
+                    win_w = new_w + 2 * inset
+                    target_x = geo.x() + (geo.width() - win_w) // 2
                     target_y = geo.y()
-                    self.setGeometry(target_x, target_y, new_w, new_h)
+                    self.setGeometry(target_x, target_y, win_w, new_h)
                 elif self._position_mode == "floating":
                     # Strictly anchor to center coordinate to completely eliminate cumulative leftward drift!
                     if not hasattr(self, "_floating_center_x") or not self._is_morphing:
@@ -2563,9 +2571,12 @@ class OriginIsland(DownloadActivityMixin, QWidget):
                 screen = self.screen() or QGuiApplication.primaryScreen()
                 geo = screen.geometry() if screen else QRect(0, 0, 1920, 1080)
                 if self._position_mode == "top_notch":
-                    target_x = geo.x() + (geo.width() - self._current_w) // 2
+                    inset = self._ear_inset_for(self._current_h)
+                    self._applied_inset = inset
+                    win_w = self._current_w + 2 * inset
+                    target_x = geo.x() + (geo.width() - win_w) // 2
                     target_y = geo.y()
-                    self.setGeometry(target_x, target_y, self._current_w, self._current_h)
+                    self.setGeometry(target_x, target_y, win_w, self._current_h)
                 elif self._position_mode == "floating":
                     if hasattr(self, "_floating_center_x"):
                         target_x = int(round(self._floating_center_x - self._current_w / 2.0))
@@ -3040,9 +3051,9 @@ class OriginIsland(DownloadActivityMixin, QWidget):
 
         # Update JARVIS Chat Input Box placement and visibility
         if self._state == self.STATE_ASSISTANT and self._morph_progress > 0.85:
-            w, h = self.width(), self.height()
+            w, h = self._content_w(), self.height()
             input_w = w - 104
-            self._chat_input.setGeometry(18, h - 44, input_w, 32)
+            self._chat_input.setGeometry(18 + self._content_inset(), h - 44, input_w, 32)
             if not self._chat_input.isVisible():
                 self._chat_input.show()
                 self._chat_input.setFocus()
@@ -3077,6 +3088,7 @@ class OriginIsland(DownloadActivityMixin, QWidget):
             or abs(self._pet_bounce_vel) > 0.05
             or (self._state == self.STATE_MUSIC and getattr(self, "_music_show_video", False))
             or self._dl_needs_anim()
+            or self._fx_active()
         )
 
         if needs_high_fps:
@@ -3124,7 +3136,9 @@ class OriginIsland(DownloadActivityMixin, QWidget):
         return int(w - 22 - idx * 24.5)
 
     def _update_tab_indicator_target(self, tab_name: str, snap: bool = False):
-        w = max(self.SIZES[self.STATE_MUSIC][0], int(self._target_w))
+        # Use the destination card's own width (Map / Clipboard are narrower than
+        # Music; forcing 420 put the highlight one tab too far right there).
+        w = int(self.SIZES.get(tab_name, (self._target_w, 0))[0])
         target_x = float(self._get_tab_x(tab_name, w) - 10.0)
         self._indicator_target_x = target_x
         if snap:
@@ -3167,6 +3181,7 @@ class OriginIsland(DownloadActivityMixin, QWidget):
                 self._update_tab_indicator_target(new_state)
             elif new_state != self.STATE_COMPACT and old_state == self.STATE_COMPACT:
                 # Expanding from compact pill
+                self._fx_on_expand()
                 self._tab_from = new_state
                 self._tab_to = new_state
                 self._tab_transition_progress = 1.0
@@ -3803,8 +3818,8 @@ class OriginIsland(DownloadActivityMixin, QWidget):
 
     def wheelEvent(self, event):
         delta = event.angleDelta().y()
-        w, h = self.width(), self.height()
-        pos = event.position().toPoint()
+        w, h = self._content_w(), self.height()
+        pos = self._to_content(event.position())
         modifiers = event.modifiers()
 
         # If retracted into top bezel, any mouse scroll smoothly unretracts the island
@@ -3943,7 +3958,7 @@ class OriginIsland(DownloadActivityMixin, QWidget):
     def _position_close_btn(self):
         """Keep the ✕ button anchored to the top-right corner of the island."""
         btn = self._close_btn
-        btn.move(self.width() - btn.width() - 4, 4)
+        btn.move(self.width() - self._content_inset() - btn.width() - 4, 4)
 
     def dragEnterEvent(self, event: QDragEnterEvent):
         if event.mimeData().hasUrls():
@@ -3999,7 +4014,7 @@ class OriginIsland(DownloadActivityMixin, QWidget):
 
 
     def _get_button_at(self, pos: QPoint) -> Optional[str]:
-        w, h = self.width(), self.height()
+        w, h = self._content_w(), self.height()
         if getattr(self, "_is_retracted", False) or h <= 18:
             return "retracted_icon"
 
@@ -4220,6 +4235,7 @@ class OriginIsland(DownloadActivityMixin, QWidget):
                     return "map_body"
 
         elif self._state == self.STATE_CLIPBOARD:
+            pos = self._clip_pos(pos)
             if 28 <= pos.y() <= 46:
                 hx = 16
                 for idx in range(min(4, len(self._clipboard_history))):
@@ -4272,8 +4288,8 @@ class OriginIsland(DownloadActivityMixin, QWidget):
 
     def mousePressEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            pos = event.position().toPoint()
-            w, h = self.width(), self.height()
+            pos = self._to_content(event.position())
+            w, h = self._content_w(), self.height()
 
             # Tactile click spring feedback
             btn = self._get_button_at(pos)
@@ -4411,8 +4427,8 @@ class OriginIsland(DownloadActivityMixin, QWidget):
         self._collapse_timer.stop()
         self._wake_timer()
 
-        w, h = self.width(), self.height()
-        pos = event.position().toPoint()
+        w, h = self._content_w(), self.height()
+        pos = self._to_content(event.position())
 
         # Check edge resize cursor shapes
         if self._state != self.STATE_COMPACT and not getattr(self, "_is_dragging", False):
@@ -4457,11 +4473,12 @@ class OriginIsland(DownloadActivityMixin, QWidget):
             self._target_w = float(new_w)
             self._target_h = float(new_h)
 
+            win_w = new_w + 2 * self._content_inset()
             if screen and self.y() <= 3:
-                target_x = screen.geometry().x() + (screen.geometry().width() - new_w) // 2
-                self.setGeometry(target_x, self.y(), new_w, new_h)
+                target_x = screen.geometry().x() + (screen.geometry().width() - win_w) // 2
+                self.setGeometry(target_x, self.y(), win_w, new_h)
             else:
-                self.resize(new_w, new_h)
+                self.resize(win_w, new_h)
 
             self.update()
             return
@@ -4501,7 +4518,7 @@ class OriginIsland(DownloadActivityMixin, QWidget):
             self.setCursor(Qt.CursorShape.ArrowCursor)
 
         if self._is_scrubbing and self._state == self.STATE_MUSIC:
-            pos_x = event.position().x()
+            pos_x = event.position().x() - self._content_inset()
             if getattr(self, "_is_theater_scrubbing", False):
                 left_w = min(560, max(290, int(w * 0.46)))
                 track_x = 36
@@ -4590,7 +4607,7 @@ class OriginIsland(DownloadActivityMixin, QWidget):
 
             self._is_dragging = False
             self._has_dragged = False
-            pos = getattr(self, '_press_pos', event.position().toPoint())
+            pos = getattr(self, '_press_pos', self._to_content(event.position()))
 
             btn = self._get_button_at(pos)
             if btn == "compact_tuck":
@@ -4603,7 +4620,7 @@ class OriginIsland(DownloadActivityMixin, QWidget):
 
             # 1. Click in compact mode
             if self._state == self.STATE_COMPACT:
-                w = self.width()
+                w = self._content_w()
                 if self._is_genuine_music_playing():
                     is_flush_notch = self._is_flush_notch()
                     ear_pad = 14.0 if is_flush_notch else 2.0
@@ -4634,7 +4651,7 @@ class OriginIsland(DownloadActivityMixin, QWidget):
 
             # 2. Clicking equalizer in expanded music mode cycles wave styles live! (Android 13 -> Harmonic -> Cyber)
             if self._state == self.STATE_MUSIC:
-                w = self.width()
+                w = self._content_w()
                 if pos.x() >= w - 82 and 22 <= pos.y() <= 68:
                     self.cycle_wave_style()
                     return
@@ -4653,7 +4670,7 @@ class OriginIsland(DownloadActivityMixin, QWidget):
 
     def mouseDoubleClickEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
-            pos = event.position().toPoint()
+            pos = self._to_content(event.position())
             # Double click on top header area toggles theater/maximize mode!
             if pos.y() <= 32:
                 if self._state == self.STATE_MUSIC or getattr(self, "_is_theater_mode", False):
@@ -4687,7 +4704,7 @@ class OriginIsland(DownloadActivityMixin, QWidget):
             super().keyPressEvent(event)
 
     def _handle_click(self, pos: QPoint) -> bool:
-        w, h = self.width(), self.height()
+        w, h = self._content_w(), self.height()
 
         # 0. Phone Link QR Overlay Modal Intercept
         if getattr(self, "_phone_qr_visible", False):
@@ -5382,6 +5399,7 @@ class OriginIsland(DownloadActivityMixin, QWidget):
                     return True
 
         elif self._state == self.STATE_CLIPBOARD:
+            pos = self._clip_pos(pos)
             # 1. History Reel Chips Click (y: 28 to 46)
             if 28 <= pos.y() <= 46:
                 hx = 16
@@ -7802,6 +7820,38 @@ class OriginIsland(DownloadActivityMixin, QWidget):
             return False
         return True
 
+    # ── Content inset: keep expanded cards clear of the flush notch's ears ──
+    def _ear_inset_for(self, h: float) -> int:
+        """Side margin reserved for the flush notch's concave ears on expanded cards.
+
+        Layout code everywhere works in *content* coordinates (the SIZES widths);
+        the window is widened by this inset on both sides so the ears sit in their
+        own margin instead of covering the card's left/right content.
+        """
+        if getattr(self, "_is_retracted", False) or not self._is_flush_notch():
+            return 0
+        k = max(0.0, min(1.0, (h - 48.0) / 24.0))
+        ear_w = min(14.0, max(8.0, h * 0.32)) * 1.25
+        return int(round(ear_w * k))
+
+    def _content_inset(self) -> int:
+        return getattr(self, "_applied_inset", 0)
+
+    def _content_w(self) -> int:
+        return self.width() - 2 * self._content_inset()
+
+    def _to_content(self, pt) -> QPoint:
+        return QPoint(int(pt.x()) - self._content_inset(), int(pt.y()))
+
+    def _content_body_path(self, w: float, h: float, radius: float, is_flush: bool) -> QPainterPath:
+        """Window body shape for painters working in content coordinates."""
+        inset = self._content_inset()
+        return self._make_notch_path(w + 2 * inset, h, radius, is_flush).translated(-inset, 0)
+
+    def _content_outline_path(self, w: float, h: float, radius: float, is_flush: bool) -> QPainterPath:
+        inset = self._content_inset()
+        return self._make_notch_outline_path(w + 2 * inset, h, radius, is_flush).translated(-inset, 0)
+
     def _make_notch_path(self, w: float, h: float, radius: float, is_flush: bool) -> QPainterPath:
         path = QPainterPath()
         if not is_flush:
@@ -8163,7 +8213,13 @@ class OriginIsland(DownloadActivityMixin, QWidget):
         # 4b. Dual-Side Cascading RGB Edge Drop Waves (Encapsulated)
         self._draw_rgb_edge_waves(painter, w, h, radius, is_flush_notch)
 
+
         # 5. Render Specific State Content with OriginOS Fluid Morph & Cross-Fade (Expanding & Collapsing)
+        # Content is laid out in content coordinates, clear of the notch ears.
+        inset = self._content_inset()
+        painter.save()
+        painter.translate(inset, 0)
+        w = w - 2 * inset
         if not self._is_morphing:
             if self._state == self.STATE_COMPACT:
                 painter.save()
@@ -8247,6 +8303,11 @@ class OriginIsland(DownloadActivityMixin, QWidget):
         # 9. Phone Link & Drop QR Code Modal Overlay
         if getattr(self, "_phone_qr_visible", False) and self._state != self.STATE_COMPACT:
             self._draw_phone_qr_overlay(painter, w, h)
+
+        painter.restore()   # content inset
+
+        # 10. Polish overlay on top of the content: cursor spotlight + unveil sheen
+        self._paint_fx(painter, path, self.width(), h)
 
 
     def _draw_expanded_volume_hud(self, p: QPainter, w: int, h: int):
@@ -9312,7 +9373,7 @@ class OriginIsland(DownloadActivityMixin, QWidget):
         """Calendar Card View matching modern OriginOS aesthetic with interactive month switcher."""
         # 0. Background: Pure AMOLED Black with Perfect Rounded Edges
         is_flush_notch = self._is_flush_notch()
-        bg_path = self._make_notch_path(w, h, self._corner_radius, is_flush_notch)
+        bg_path = self._content_body_path(w, h, self._corner_radius, is_flush_notch)
 
         cal_bg = self._get_background_color()
         p.save()
@@ -9321,7 +9382,7 @@ class OriginIsland(DownloadActivityMixin, QWidget):
         p.setBrush(cal_bg)
         p.fillPath(bg_path, cal_bg)
         border_col = QColor(255, 255, 255, 24)
-        p.strokePath(self._make_notch_outline_path(w, h, self._corner_radius, is_flush_notch), QPen(border_col, 1.0))
+        p.strokePath(self._content_outline_path(w, h, self._corner_radius, is_flush_notch), QPen(border_col, 1.0))
         p.restore()
 
         self._paint_tab_headers(p, theme, w, active_tab="calendar")
@@ -9456,7 +9517,7 @@ class OriginIsland(DownloadActivityMixin, QWidget):
             p.save()
             p.setBrush(Qt.BrushStyle.NoBrush)
             is_flush = self._is_flush_notch()
-            p.strokePath(self._make_notch_outline_path(w, h, self._corner_radius, is_flush), QPen(QColor(255, 255, 255, sheen_alpha), 1.2))
+            p.strokePath(self._content_outline_path(w, h, self._corner_radius, is_flush), QPen(QColor(255, 255, 255, sheen_alpha), 1.2))
             p.restore()
 
         # 0. Windows Pop-up in Notch (Nixi Feature 13: Caps lock, Battery, Hydration, Awake)
@@ -9503,7 +9564,7 @@ class OriginIsland(DownloadActivityMixin, QWidget):
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         is_flush_notch = self._is_flush_notch()
-        notch_path = self._make_notch_path(w, h, 5.0, is_flush_notch)
+        notch_path = self._content_body_path(w, h, 5.0, is_flush_notch)
 
         # 1. Dark glass notch body (AMOLED pure black or theme dark)
         grad_colors = theme.get("notch_gradient")
@@ -9541,9 +9602,9 @@ class OriginIsland(DownloadActivityMixin, QWidget):
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         is_flush_notch = self._is_flush_notch()
-        notch_path = self._make_notch_path(w, h, self._corner_radius, is_flush_notch)
+        notch_path = self._content_body_path(w, h, self._corner_radius, is_flush_notch)
         p.fillPath(notch_path, QColor(0, 0, 0, 255))
-        p.strokePath(self._make_notch_outline_path(w, h, self._corner_radius, is_flush_notch), QPen(QColor(255, 255, 255, 35), 1.0))
+        p.strokePath(self._content_outline_path(w, h, self._corner_radius, is_flush_notch), QPen(QColor(255, 255, 255, 35), 1.0))
 
         hud_type = getattr(self, "_sys_hud_toast_type", "")
         hud_val = getattr(self, "_sys_hud_toast_val", 0)
@@ -9680,13 +9741,13 @@ class OriginIsland(DownloadActivityMixin, QWidget):
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         is_flush_notch = self._is_flush_notch()
-        notch_path = self._make_notch_path(w, h, self._corner_radius, is_flush_notch)
+        notch_path = self._content_body_path(w, h, self._corner_radius, is_flush_notch)
 
         # Pure OLED black notch backdrop
         p.fillPath(notch_path, QColor(8, 10, 16, 255))
         # Pulsing animated cyan/electric edge (outline only; no top bezel stroke)
         pulse_alpha = int(90 + 75 * math.sin(self._anim_time * 6.0))
-        p.strokePath(self._make_notch_outline_path(w, h, self._corner_radius, is_flush_notch), QPen(QColor(0, 240, 255, pulse_alpha), 1.2))
+        p.strokePath(self._content_outline_path(w, h, self._corner_radius, is_flush_notch), QPen(QColor(0, 240, 255, pulse_alpha), 1.2))
 
         # Left Icon: 4-point glowing AI spark core
         spark_cx, spark_cy = 22, h // 2
@@ -9865,12 +9926,12 @@ class OriginIsland(DownloadActivityMixin, QWidget):
         grad.setColorAt(1.0, c_bot)
 
         is_flush_notch = self._is_flush_notch()
-        notch_path = self._make_notch_path(w, h, self._corner_radius, is_flush_notch)
+        notch_path = self._content_body_path(w, h, self._corner_radius, is_flush_notch)
         p.fillPath(notch_path, grad)
 
         # Hairline glass border rim (clean hanging contour)
         border_col = theme.get("border", QColor(255, 255, 255, 36))
-        p.strokePath(self._make_notch_outline_path(w, h, self._corner_radius, is_flush_notch), QPen(border_col, 1.0))
+        p.strokePath(self._content_outline_path(w, h, self._corner_radius, is_flush_notch), QPen(border_col, 1.0))
 
         # Top glass sheen clipped to notch body
         sheen_grad = QLinearGradient(0, 0, 0, h * 0.45)
@@ -10009,12 +10070,12 @@ class OriginIsland(DownloadActivityMixin, QWidget):
             grad.setColorAt(1.0, grad_colors[2])
 
         is_flush_notch = self._is_flush_notch()
-        notch_path = self._make_notch_path(w, h, self._corner_radius, is_flush_notch)
+        notch_path = self._content_body_path(w, h, self._corner_radius, is_flush_notch)
         p.fillPath(notch_path, grad)
 
         # Subtle bottom rim glow (outline only; no top bezel stroke)
         border_col = theme.get("border", QColor(255, 255, 255, 40))
-        p.strokePath(self._make_notch_outline_path(w, h, self._corner_radius, is_flush_notch), QPen(border_col, 1.0))
+        p.strokePath(self._content_outline_path(w, h, self._corner_radius, is_flush_notch), QPen(border_col, 1.0))
 
         # Top glass sheen clipped to notch body
         s_margin = 2.0
@@ -10494,7 +10555,7 @@ class OriginIsland(DownloadActivityMixin, QWidget):
         p.save()
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         is_flush_notch = self._is_flush_notch()
-        bg_path = self._make_notch_path(w, h, self._corner_radius, is_flush_notch)
+        bg_path = self._content_body_path(w, h, self._corner_radius, is_flush_notch)
         p.fillPath(bg_path, QColor(0, 0, 0, 255))
         # Subtle titanium border
         p.setPen(QPen(QColor(255, 255, 255, 20), 1.0))
@@ -10808,7 +10869,7 @@ class OriginIsland(DownloadActivityMixin, QWidget):
 
         # 0. Perfect Notch Path & Vivid Cover-Art Background Sync
         is_flush_notch = self._is_flush_notch()
-        bg_path = self._make_notch_path(w, h, self._corner_radius, is_flush_notch)
+        bg_path = self._content_body_path(w, h, self._corner_radius, is_flush_notch)
 
         # Immediate cover-art extraction on first paint frame if not yet extracted
         thumb_bytes = self._last_media_info.thumbnail_bytes if self._last_media_info else None
@@ -11303,7 +11364,7 @@ class OriginIsland(DownloadActivityMixin, QWidget):
         - Bottom pull handle & corner resize grip indicators.
         """
         is_flush_notch = self._is_flush_notch()
-        bg_path = self._make_notch_path(w, h, self._corner_radius, is_flush_notch)
+        bg_path = self._content_body_path(w, h, self._corner_radius, is_flush_notch)
 
         # 0. Artwork extraction & dynamic accent colors
         thumb_bytes = self._last_media_info.thumbnail_bytes if self._last_media_info else None
@@ -12076,7 +12137,10 @@ class OriginIsland(DownloadActivityMixin, QWidget):
         self._draw_vector_droplet(p, 208, pill_y + 13, color=QColor(96, 165, 250))
         p.setFont(QFont("Segoe UI", 8, QFont.Weight.DemiBold))
         p.setPen(theme["text_primary"])
-        p.drawText(QRect(218, pill_y, pill_w - 22, 26), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, f"Humidity {weather.humidity}")
+        hum_txt = f"Humidity {weather.humidity}"
+        if QFontMetrics(p.font()).horizontalAdvance(hum_txt) > pill_w - 26:
+            hum_txt = f"{weather.humidity}"      # icon already says "humidity"
+        p.drawText(QRect(218, pill_y, pill_w - 22, 26), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, hum_txt)
 
         # Wind Pill
         p2 = QRect(198 + pill_w + 6, pill_y, pill_w, 26)
@@ -12086,7 +12150,10 @@ class OriginIsland(DownloadActivityMixin, QWidget):
         self._draw_vector_wind(p, 198 + pill_w + 16, pill_y + 13, color=QColor(148, 163, 184))
         p.setFont(QFont("Segoe UI", 8, QFont.Weight.DemiBold))
         p.setPen(theme["text_primary"])
-        p.drawText(QRect(198 + pill_w + 26, pill_y, pill_w - 28, 26), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, f"Wind {weather.wind_speed}")
+        wind_txt = f"Wind {weather.wind_speed}"
+        if QFontMetrics(p.font()).horizontalAdvance(wind_txt) > pill_w - 32:
+            wind_txt = f"{weather.wind_speed}"   # icon already says "wind"
+        p.drawText(QRect(198 + pill_w + 26, pill_y, pill_w - 28, 26), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, wind_txt)
 
         # ── 3. Bottom Row: 4 Frosted Environmental & Forecast Horizon Pills ──
         # Eliminates the empty black void and turns this into a luxury weather station!
@@ -12495,8 +12562,19 @@ class OriginIsland(DownloadActivityMixin, QWidget):
         map_rect = QRect(164, 28, w - 180, 108)
         self._draw_mini_route_map(p, map_rect, mode="split", theme=theme)
 
+    CLIP_DY = 32   # clipboard content sits below the tab strip
+
+    def _clip_pos(self, pos: QPoint) -> QPoint:
+        return QPoint(pos.x(), pos.y() - self.CLIP_DY) if pos.y() >= self.CLIP_DY else QPoint(pos.x(), -100)
+
     def _paint_clipboard(self, p: QPainter, theme: dict, w: int, h: int):
         self._paint_tab_headers(p, theme, w, active_tab="clipboard")
+        p.save()
+        p.translate(0, self.CLIP_DY)
+        self._paint_clipboard_body(p, theme, w, h)
+        p.restore()
+
+    def _paint_clipboard_body(self, p: QPainter, theme: dict, w: int, h: int):
 
         preview_str = self._clipboard_preview_text.strip() if self._clipboard_preview_text else ""
         is_copied = (time.monotonic() - self._clipboard_copy_feedback) < 1.8
@@ -12598,7 +12676,10 @@ class OriginIsland(DownloadActivityMixin, QWidget):
         else:
             p.setFont(QFont("Segoe UI", 8))
             p.setPen(theme["text_primary"])
-            p.drawText(QRect(26, 42, snippet_rect.width() - 20, 50), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap, preview_str[:180])
+            p.save()
+            p.setClipRect(snippet_rect.adjusted(6, 6, -6, -6))
+            p.drawText(QRect(26, 38, snippet_rect.width() - 20, 58), Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft | Qt.TextFlag.TextWordWrap, preview_str[:180])
+            p.restore()
 
         # 3. 5 Smart Action Buttons (y: 108 to 138)
         btn_y = 108
@@ -12648,10 +12729,10 @@ class OriginIsland(DownloadActivityMixin, QWidget):
     def _paint_tools(self, p: QPainter, theme: dict, w: int, h: int):
         # 0. Pure AMOLED Black Base & Clean Border
         is_flush_notch = self._is_flush_notch()
-        bg_path = self._make_notch_path(w, h, self._corner_radius, is_flush_notch)
+        bg_path = self._content_body_path(w, h, self._corner_radius, is_flush_notch)
         p.save()
         p.fillPath(bg_path, QColor(0, 0, 0, 255))
-        p.strokePath(self._make_notch_outline_path(w, h, self._corner_radius, is_flush_notch), QPen(QColor(255, 255, 255, 24), 1.0))
+        p.strokePath(self._content_outline_path(w, h, self._corner_radius, is_flush_notch), QPen(QColor(255, 255, 255, 24), 1.0))
         p.restore()
 
         self._paint_tab_headers(p, theme, w, active_tab="tools")

@@ -55,6 +55,7 @@ Floating interactive top-notch overlay inspired by modern mobile dynamic islands
   <img src="docs/images/origin_island_telemetry.png" width="48%" alt="Origin Island Telemetry">
 </p>
 
+- **Fluid Motion & Light**: Springy Dynamic-Island morphs with a gentle settle bounce, a light sheen that sweeps across each card as it opens, and a soft spotlight that follows your cursor over expanded cards.
 - **Real-Time Media Detection**: Windows SMTC integration for Spotify, YouTube, and media players.
 - **Live WASAPI Audio Visualizer**: 60 FPS real-time audio loopback frequency spectrum with adaptive theme colors.
 - **100% In-Memory Karaoke Lyrics Engine**: Real-time synchronized lyrics via LRCLIB with zero disk writes, keeping the repository clean and lightweight.
