@@ -177,7 +177,7 @@ class _TileTask(QRunnable):
 class TileStore:
     """In-memory LRU of tile pixmaps + bounded background loader."""
 
-    MAX_TILES = 360
+    MAX_TILES = 160   # ~40 MB worst case; plenty for smooth panning
 
     def __init__(self, on_change) -> None:
         self._tiles: "OrderedDict[tuple, QPixmap]" = OrderedDict()

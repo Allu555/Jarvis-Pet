@@ -30,7 +30,21 @@ try:
 except Exception:
     HAS_PSUTIL = False
 
+import threading as _vol_threading
+_VOL_CACHE = _vol_threading.local()   # per-thread COM interface (apartment-safe)
+
+
 def _win_get_system_volume() -> float:
+    # Fast path: reuse the endpoint-volume interface (rebuilt every 10 s in case
+    # the default audio device changed). Building it costs several ms per call.
+    iface = getattr(_VOL_CACHE, "iface", None)
+    if iface is not None and time.monotonic() - getattr(_VOL_CACHE, "built", 0.0) < 10.0:
+        try:
+            cur = ctypes.c_float()
+            iface.GetMasterVolumeLevelScalar(ctypes.byref(cur))
+            return float(cur.value * 100.0)
+        except Exception:
+            _VOL_CACHE.iface = None
     try:
         from comtypes import CLSCTX_ALL, CoCreateInstance, GUID
         import comtypes
@@ -73,6 +87,8 @@ def _win_get_system_volume() -> float:
         vol_ptr = ctypes.POINTER(IUnknown)()
         endpoint.Activate(ctypes.byref(IID_IAudioEndpointVolume), CLSCTX_ALL, None, ctypes.byref(vol_ptr))
         volume = vol_ptr.QueryInterface(IAudioEndpointVolume)
+        _VOL_CACHE.iface = volume
+        _VOL_CACHE.built = time.monotonic()
         cur = ctypes.c_float()
         volume.GetMasterVolumeLevelScalar(ctypes.byref(cur))
         return float(cur.value * 100.0)
@@ -2942,7 +2958,9 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
             self._last_sys_check_time = now
             try:
                 self._last_cpu_percent = psutil.cpu_percent(interval=None)
-                self._last_ram_percent = psutil.virtual_memory().percent
+                _vm = psutil.virtual_memory()
+                self._last_ram_percent = _vm.percent
+                self._last_ram_used_total = (_vm.used, _vm.total)
             except Exception:
                 pass
 
@@ -3138,9 +3156,30 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
             or (self._state == self.STATE_NOTIFICATION)
         )
 
-        if needs_high_fps:
+        # Fast motion (morphs, tab slides, resizing, map gliding, fresh pointer
+        # movement, hover/press animations) gets 60 fps; steady ambient animation
+        # (music bars, timers, JARVIS, weather, pulses) looks identical at 30 fps.
+        now_m = time.monotonic()
+        needs_60 = needs_high_fps and (
+            self._is_morphing
+            or self._tab_transition_progress < 1.0
+            or abs(self._anim_w - self._target_w) > 0.5
+            or abs(self._anim_h - self._target_h) > 0.5
+            or (now_m - getattr(self, "_last_cursor_move_time", 0.0) < 0.35)
+            or getattr(self, "_map_animating", False)
+            or getattr(self, "_mv_drag", None) is not None
+            or any(0.004 < v < 0.996 for v in self._btn_hover_anim.values())
+            or any(v > 0.004 for v in self._btn_press_anim.values())
+            or abs(self._pet_bounce_vel) > 0.05
+            or self._fx_active()
+        )
+        if needs_60:
             if self._timer.interval() != 16:
                 self._timer.setInterval(16)
+            self.update()
+        elif needs_high_fps:
+            if self._timer.interval() != 33:
+                self._timer.setInterval(33)
             self.update()
 
 
@@ -11741,12 +11780,9 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
         p.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
         p.setPen(theme["text_primary"])
         ram_gb_text = f"RAM {ram_val:.0f}%"
-        if HAS_PSUTIL:
-            try:
-                mem = psutil.virtual_memory()
-                ram_gb_text = f"RAM {ram_val:.0f}% ({mem.used / (1024**3):.1f}/{mem.total / (1024**3):.0f}G)"
-            except Exception:
-                pass
+        used_total = getattr(self, "_last_ram_used_total", None)   # sampled every 3 s in _render_tick
+        if used_total:
+            ram_gb_text = f"RAM {ram_val:.0f}% ({used_total[0] / (1024**3):.1f}/{used_total[1] / (1024**3):.0f}G)"
         p.drawText(QRect(18 + card_w + 34, card_y + 4, card_w - 40, 14), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, ram_gb_text)
         r_bar_x = 18 + card_w + 34
         p.setPen(Qt.PenStyle.NoPen)
@@ -11831,6 +11867,32 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
         self._draw_vertical_page_dots(p, w - 12, h / 2.0, active_page=2, total_pages=5)
 
     def _paint_tab_headers(self, p: QPainter, theme: dict, w: int, active_tab: str):
+        """Cached wrapper: the header strip is re-rendered only when something in it changes."""
+        anims = tuple(
+            (k, round(v, 2)) for d in (self._btn_hover_anim, self._btn_press_anim)
+            for k, v in d.items() if (k.startswith("tab_") or k in ("collapse", "island_close")) and v > 0.004
+        )
+        acc = theme.get("accent", QColor(255, 255, 255))
+        weather_icon = self._last_weather_info.icon_type if self._last_weather_info else "sun"
+        dpr = self.devicePixelRatioF() or 1.0
+        key = (active_tab, int(w), self.height() >= 280, getattr(self, "_is_theater_mode", False), acc.rgba(),
+               round(getattr(self, "_indicator_x", 0.0), 1), round(getattr(self, "_indicator_w", 0.0), 1),
+               round(self._close_reveal, 2), self._state, weather_icon, anims, dpr)
+        cache = getattr(self, "_tab_header_cache", None)
+        if cache is None or cache[0] != key:
+            pm = QPixmap(int((w + 4) * dpr), int(34 * dpr))
+            pm.setDevicePixelRatio(dpr)
+            pm.fill(Qt.GlobalColor.transparent)
+            hp = QPainter(pm)
+            hp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+            hp.setRenderHint(QPainter.RenderHint.TextAntialiasing, True)
+            self._paint_tab_headers_raw(hp, theme, w, active_tab)
+            hp.end()
+            cache = (key, pm)
+            self._tab_header_cache = cache
+        p.drawPixmap(0, 0, cache[1])
+
+    def _paint_tab_headers_raw(self, p: QPainter, theme: dict, w: int, active_tab: str):
         h = self.height()
         is_th = (getattr(self, "_is_theater_mode", False) or w >= 600 or h >= 280)
         # 1. Top-left subtle collapse indicator notch with tactile hover/press
