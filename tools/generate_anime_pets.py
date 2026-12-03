@@ -250,6 +250,77 @@ def build_pet_sprites(
     print(f"[OK] Built 20 sprite strips for {pet_key} -> {out_dir}")
 
 
+def _find_alpha_spans(line_max_alpha: list, min_len: int = 20) -> list:
+    """Finds contiguous non-transparent spans along an axis."""
+    spans = []
+    start = None
+    for idx, val in enumerate(line_max_alpha):
+        if val > 10 and start is None:
+            start = idx
+        elif val <= 10 and start is not None:
+            if idx - start >= min_len:
+                spans.append((start, idx))
+            start = None
+    if start is not None and len(line_max_alpha) - start >= min_len:
+        spans.append((start, len(line_max_alpha)))
+    return spans
+
+
+def build_walk_from_sheet(
+    pet_key: str,
+    sheet_path: Path,
+    rows: int,
+    cols: int,
+    cell_indices: list,
+):
+    """Extracts true side-profile walk frames from a generated walk sprite sheet using whitespace gaps."""
+    out_dir = SPRITES_DIR / pet_key
+    out_dir.mkdir(parents=True, exist_ok=True)
+    clean_sheet = remove_white_bg_floodfill(Image.open(sheet_path).convert("RGBA"))
+    sw, sh = clean_sheet.size
+    alpha = clean_sheet.getchannel("A")
+    px = alpha.load()
+
+    # Split into rows by horizontal transparent gaps
+    row_max = [max(px[x, y] for x in range(sw)) for y in range(sh)]
+    row_spans = _find_alpha_spans(row_max, min_len=max(20, sh // (rows * 4)))
+    if len(row_spans) != rows:
+        rh = sh // rows
+        row_spans = [(r * rh, (r + 1) * rh) for r in range(rows)]
+
+    # Split each row into columns by vertical transparent gaps
+    grid = {}
+    for r_idx, (y0, y1) in enumerate(row_spans):
+        col_max = [max(px[x, y] for y in range(y0, y1)) for x in range(sw)]
+        col_spans = _find_alpha_spans(col_max, min_len=max(20, sw // (cols * 4)))
+        if len(col_spans) != cols:
+            cw = sw // cols
+            col_spans = [(c * cw, (c + 1) * cw) for c in range(cols)]
+        for c_idx, (x0, x1) in enumerate(col_spans):
+            cell = clean_sheet.crop((x0, y0, x1, y1))
+            bbox = cell.getbbox()
+            grid[(r_idx, c_idx)] = cell.crop(bbox) if bbox else cell
+
+    raw_poses = [grid[rc] for rc in cell_indices]
+
+    # Use one uniform scale across all walk frames so character height/head stays locked
+    max_w = max(p.width for p in raw_poses)
+    max_h = max(p.height for p in raw_poses)
+    scale = min(156.0 / max(1, max_w), 148.0 / max(1, max_h))
+
+    walk_r = []
+    for p in raw_poses:
+        nw = max(1, int(round(p.width * scale)))
+        nh = max(1, int(round(p.height * scale)))
+        resized = p.resize((nw, nh), Image.Resampling.LANCZOS)
+        walk_r.append(place_frame(resized, align_bottom=True))
+
+    walk_l = [f.transpose(Image.Transpose.FLIP_LEFT_RIGHT) for f in walk_r]
+    make_strip(walk_r).save(out_dir / "walk_right.png")
+    make_strip(walk_l).save(out_dir / "walk_left.png")
+    print(f"[OK] Updated true walk cycle ({len(walk_r)} frames) for {pet_key} -> {out_dir}")
+
+
 if __name__ == "__main__":
     specs = [
         ("gojo", REF_OUT_DIR / "gojo_reference.png", (130, 190, 255), 0.0, "run"),
