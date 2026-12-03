@@ -1146,7 +1146,7 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
         STATE_CALENDAR: (420, 192),
         STATE_SHELF: (420, 192),
         STATE_MAP: (400, 150),
-        STATE_CLIPBOARD: (400, 182),
+        STATE_CLIPBOARD: (400, 212),
         STATE_TOOLS: (420, 192),
         STATE_NOTIFICATION: (420, 80),
         STATE_DOWNLOAD: (420, 80),
@@ -4230,13 +4230,9 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
 
         elif self._state == self.STATE_CLIPBOARD:
             pos = self._clip_pos(pos)
-            if 28 <= pos.y() <= 46:
-                hx = 16
-                for idx in range(min(4, len(self._clipboard_history))):
-                    chip_w = 84
-                    if hx <= pos.x() <= hx + chip_w:
-                        return f"clip_hist_{idx}"
-                    hx += chip_w + 6
+            hist = self._clip_hist_at(pos, w)
+            if hist is not None:
+                return f"clip_hist_{hist}"
             if 106 <= pos.y() <= 144:
                 if 16 <= pos.x() <= 82:
                     return "clip_act_link"
@@ -5397,15 +5393,11 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
 
         elif self._state == self.STATE_CLIPBOARD:
             pos = self._clip_pos(pos)
-            # 1. History Reel Chips Click (y: 28 to 46)
-            if 28 <= pos.y() <= 46:
-                hx = 16
-                for idx in range(min(4, len(self._clipboard_history))):
-                    chip_w = 84
-                    if hx <= pos.x() <= hx + chip_w:
-                        self._restore_clip_history(idx)
-                        return True
-                    hx += chip_w + 6
+            # 1. History Reel Chips Click
+            hist = self._clip_hist_at(pos, self._content_w())
+            if hist is not None:
+                self._restore_clip_history(hist)
+                return True
 
             # 2. 5 Smart Action Buttons Click (y: 106 to 144)
             if 106 <= pos.y() <= 144:
@@ -9320,6 +9312,12 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
 
         # Dual Sliders: Volume & Brightness
         # 1. Volume Slider (y: 222)
+        vol_level = 0 if self._control_volume < 1 else (1 if self._control_volume < 50 else 2)
+        self._draw_vector_speaker(p, 26, 226, level=vol_level, color=theme["text_primary"])
+        p.setFont(QFont("Segoe UI", 8, QFont.Weight.DemiBold))
+        p.setPen(theme["text_primary"])
+        p.drawText(QRect(42, 218, 62, 16), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, "Volume")
+
         vol_track_x = 110
         vol_track_w = 236
         vol_track_y = 222
@@ -10921,6 +10919,9 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
         rem_sec = max(0.0, self._playback_dur_sec - self._playback_pos_sec)
         rem_time_str = f"-{_fmt_time(rem_sec)}" if self._playback_dur_sec > 0 else "--:--"
         ratio = min(1.0, max(0.0, self._playback_pos_sec / max(1.0, self._playback_dur_sec))) if self._playback_dur_sec > 0 else 0.0
+        if not (self._last_media_info and self._last_media_info.has_media):
+            # Nothing loaded: don't show a stale position from the last track
+            cur_time_str, rem_time_str, ratio = "0:00", "--:--", 0.0
 
         peach_color = self._get_active_accent_color()
 
@@ -11444,6 +11445,9 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
         rem_sec = max(0.0, self._playback_dur_sec - self._playback_pos_sec)
         rem_time_str = f"-{_fmt_time(rem_sec)}" if self._playback_dur_sec > 0 else "--:--"
         ratio = min(1.0, max(0.0, self._playback_pos_sec / max(1.0, self._playback_dur_sec))) if self._playback_dur_sec > 0 else 0.0
+        if not (self._last_media_info and self._last_media_info.has_media):
+            # Nothing loaded: don't show a stale position from the last track
+            cur_time_str, rem_time_str, ratio = "0:00", "--:--", 0.0
 
         # Helper for tactile button press / hover anim
         def _btn_anim(name: str, base_r: float, base_alpha: int = 20):
@@ -12578,6 +12582,24 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
 
     CLIP_DY = 32   # clipboard content sits below the tab strip
 
+    CLIP_HIST_Y = 144   # history chip row (clipboard-body coordinates)
+
+    def _clip_hist_chips(self, w: int):
+        """[(history_index, QRectF)] for the older clips (index 0 is the current one)."""
+        older = list(range(1, min(5, len(self._clipboard_history))))
+        if not older:
+            return []
+        x0, gap = 62.0, 6.0
+        cw = (w - 16.0 - x0 - gap * 3) / 4.0
+        return [(idx, QRectF(x0 + i * (cw + gap), self.CLIP_HIST_Y, cw, 20.0))
+                for i, idx in enumerate(older)]
+
+    def _clip_hist_at(self, pos: QPoint, w: int):
+        for idx, r in self._clip_hist_chips(w):
+            if r.adjusted(-2, -2, 2, 2).contains(QPointF(pos)):
+                return idx
+        return None
+
     def _clip_pos(self, pos: QPoint) -> QPoint:
         return QPoint(pos.x(), pos.y() - self.CLIP_DY) if pos.y() >= self.CLIP_DY else QPoint(pos.x(), -100)
 
@@ -12737,6 +12759,35 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, QWidget):
             p.setFont(QFont("Segoe UI", 7, QFont.Weight.Bold if label in ["COPIED!", "Ask GPT", "Open", "Result"] else QFont.Weight.DemiBold))
             p.setPen(txt_col)
             p.drawText(QRect(bx + 18, btn_y, b_w - 18, 28), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignCenter, label)
+            p.restore()
+
+        # 4. Recent clips reel (click a chip to put it back on the clipboard)
+        chips = self._clip_hist_chips(w)
+        p.setFont(QFont("Segoe UI", 6.5, QFont.Weight.Bold))
+        p.setPen(theme["text_secondary"])
+        p.drawText(QRect(16, self.CLIP_HIST_Y, 44, 20), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, "RECENT")
+        if not chips:
+            p.setFont(QFont("Segoe UI", 7))
+            p.drawText(QRect(62, self.CLIP_HIST_Y, w - 78, 20), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                       "Copied items will appear here")
+        for idx, r in chips:
+            key = f"clip_hist_{idx}"
+            hov = self._btn_hover_anim.get(key, 0.0)
+            prs = self._btn_press_anim.get(key, 0.0)
+            text = " ".join(self._clipboard_history[idx].split())
+            p.save()
+            sc = 1.0 - 0.05 * prs
+            p.translate(r.center())
+            p.scale(sc, sc)
+            p.translate(-r.center())
+            p.setPen(QPen(QColor(255, 255, 255, int(20 + 30 * hov)), 1.0))
+            p.setBrush(QColor(255, 255, 255, int(12 + 18 * hov)))
+            p.drawRoundedRect(r, 10, 10)
+            p.setFont(QFont("Segoe UI", 7))
+            p.setPen(QColor(255, 255, 255, int(170 + 85 * hov)))
+            fm = p.fontMetrics()
+            elided = fm.elidedText(text, Qt.TextElideMode.ElideRight, int(r.width() - 14))
+            p.drawText(r.adjusted(7, 0, -7, 0), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, elided)
             p.restore()
 
 
