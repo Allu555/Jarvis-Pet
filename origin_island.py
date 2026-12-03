@@ -2915,6 +2915,7 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
                 self._lightning_bolt_pts = pts
 
         # 5. Compass Heading & Route Simulation (only when map state is visible)
+        self._map_animating = bool(self._state == self.STATE_MAP and hasattr(self, "map_tick") and self.map_tick())
         if self._state == self.STATE_MAP:
             if self._compass_mode == "drift":
                 self._compass_heading = (self._compass_heading + 0.35 + math.sin(self._anim_time * 0.8) * 0.25) % 360.0
@@ -3132,6 +3133,9 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
             or self._dl_needs_anim()
             or self._fx_active()
             or self._confirm_active()
+            or getattr(self, "_map_animating", False)
+            or getattr(self, "_mv_drag", None) is not None
+            or (self._state == self.STATE_NOTIFICATION)
         )
 
         if needs_high_fps:
@@ -3882,9 +3886,8 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
         pos = self._to_content(event.position())
         modifiers = event.modifiers()
 
-        # Scroll over the Map tab zooms the real map
-        if self._state == self.STATE_MAP and delta and getattr(self, "_map_pixmap", None) is not None and pos.y() > 28:
-            self.set_map_zoom(self.map_zoom() + (1 if delta > 0 else -1))
+        # Scroll over the Map tab zooms the real map smoothly around the cursor
+        if self._state == self.STATE_MAP and delta and hasattr(self, "map_wheel") and self.map_wheel(pos, delta):
             event.accept()
             return
 
@@ -4360,6 +4363,8 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
         if event.button() == Qt.MouseButton.LeftButton:
             pos = self._to_content(event.position())
             w, h = self._content_w(), self.height()
+            if self._state == self.STATE_MAP and hasattr(self, "map_press"):
+                self.map_press(pos)
 
             # Tactile click spring feedback
             btn = self._get_button_at(pos)
@@ -4501,6 +4506,10 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
         w, h = self._content_w(), self.height()
         pos = self._to_content(event.position())
 
+        # Dragging the real map pans it (no window drag / resize while panning)
+        if (event.buttons() & Qt.MouseButton.LeftButton) and hasattr(self, "map_move") and self.map_move(pos):
+            return
+
         # Check edge resize cursor shapes
         if self._state != self.STATE_COMPACT and not getattr(self, "_is_dragging", False):
             is_bottom_handle = (abs(pos.x() - w // 2) <= 45 and pos.y() >= h - 18)
@@ -4626,6 +4635,9 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
                 self.move(self._drag_window_pos + delta)
 
     def mouseReleaseEvent(self, event):
+        if event.button() == Qt.MouseButton.LeftButton and hasattr(self, "map_release") and self.map_release():
+            self._press_pos = None
+            return
         if event.button() == Qt.MouseButton.LeftButton:
             if getattr(self, "_is_edge_resizing", False):
                 self._is_edge_resizing = False
@@ -4756,6 +4768,8 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
     def mouseDoubleClickEvent(self, event):
         if event.button() == Qt.MouseButton.LeftButton:
             pos = self._to_content(event.position())
+            if self._state == self.STATE_MAP and hasattr(self, "map_double_click") and self.map_double_click(pos):
+                return
             # Double click on top header area toggles theater/maximize mode!
             if pos.y() <= 32:
                 if self._state == self.STATE_MUSIC or getattr(self, "_is_theater_mode", False):
@@ -5343,6 +5357,8 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
                     # B3: ⚡ Route Simulation Restart
                     if rx + (c_w + 6) * 2 <= pos.x() <= rx + (c_w + 6) * 3:
                         self._nav_progress = 0.0
+                        if hasattr(self, "map_recenter"):
+                            self.map_recenter()
                         self._ambient_toast_time = time.monotonic()
                         self._ambient_toast_name = "Route: Reset to Origin 📍"
                         self.update()
@@ -5356,7 +5372,8 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
 
                 # 3. Click Canvas Body -> Open Google Maps
                 if 16 <= pos.x() <= w - 16 and 28 <= pos.y() <= 104:
-                    self._open_google_maps(mode="search")
+                    if getattr(self, "_mv_center", None) is None:
+                        self._open_google_maps(mode="search")
                     return True
 
             else:
@@ -5414,6 +5431,8 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
                     # B3: ⚡ Route Simulation Restart
                     if rx + (c_w + 5) * 2 <= pos.x() <= rx + (c_w + 5) * 3:
                         self._nav_progress = 0.0
+                        if hasattr(self, "map_recenter"):
+                            self.map_recenter()
                         self._ambient_toast_time = time.monotonic()
                         self._ambient_toast_name = "Route: Reset to Origin 📍"
                         self.update()
@@ -5427,7 +5446,8 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
 
                 # 3. Right Map Upper Body (x: 164 to w - 16, y: 28 to 104) -> Open Google Maps
                 if 164 <= pos.x() <= w - 16 and 28 <= pos.y() <= 104:
-                    self._open_google_maps(mode="search")
+                    if getattr(self, "_mv_center", None) is None:
+                        self._open_google_maps(mode="search")
                     return True
 
         elif self._state == self.STATE_CLIPBOARD:
