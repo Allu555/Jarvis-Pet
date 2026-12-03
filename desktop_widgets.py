@@ -70,6 +70,14 @@ DEFAULT_CONFIG = {
     "music": {"enabled": True, "pos": None, "auto_hide": False},
     "lock": {"style": "digital", "idle_minutes": 0, "news": True},
     "winlock": {"enabled": False, "applied": False},
+    "theme": "macos",
+    # more_widgets.py
+    "weather": {"enabled": True, "pos": None},
+    "calendar": {"enabled": True, "pos": None},
+    "system": {"enabled": True, "pos": None},
+    "battery": {"enabled": False, "pos": None},
+    "worldclock": {"enabled": False, "pos": None, "zones": None},
+    "todos": {"enabled": False, "pos": None},
 }
 
 FONT_FAMILY = "Segoe UI Variable Display"
@@ -681,6 +689,16 @@ class WeatherModel:
     def __init__(self):
         self._svc = None
 
+    def info(self):
+        """The current WeatherInfo, or None until real data has arrived."""
+        self.text()
+        if not self._svc:
+            return None
+        w = self._svc.current_weather
+        if w is None or (w.temp_c == 24 and w.condition == "Clear Sky" and w.humidity == "60%"):
+            return None
+        return w
+
     def text(self) -> str:
         if self._svc is None:
             try:
@@ -1045,20 +1063,28 @@ class NowPlayingWidget(_DesktopWidget):
         self.update()
 
     def _schedule(self):
-        """16 ms while a new track slides in, 140 ms for the equalizer, off otherwise."""
+        """16 ms while a new track slides in; the equalizer only moves while the mouse is
+        over the widget (a see-through desktop window is costly to redraw all day)."""
         m = self._mgr.media
         if not self.isVisible():
             self._anim.stop()
         elif time.monotonic() - m.track_t0 < 0.5:
             self._anim.start(16)
-        elif m.playing:
-            if self._anim.interval() != 140 or not self._anim.isActive():
-                self._anim.start(140)
+        elif m.playing and self.underMouse():
+            if self._anim.interval() != 200 or not self._anim.isActive():
+                self._anim.start(200)
         else:
             self._anim.stop()
 
     def _frame(self):
-        self.update()
+        m = self._mgr.media
+        if time.monotonic() - m.track_t0 < 0.5:
+            self.update()
+        else:
+            # Only the cover glow and the equalizer move: redraw just those two spots.
+            h = self.height()
+            self.update(0, 0, h, h)
+            self.update(self.width() - int(h * 0.3), 0, int(h * 0.3), int(h * 0.3))
         self._schedule()
 
     def showEvent(self, e):
@@ -1086,10 +1112,14 @@ class NowPlayingWidget(_DesktopWidget):
             self.setCursor(Qt.CursorShape.PointingHandCursor if hv else Qt.CursorShape.ArrowCursor)
             self.update()
 
+    def enterEvent(self, e):
+        self._schedule()
+
     def leaveEvent(self, e):
         if self._hover:
             self._hover = ""
             self.update()
+        QTimer.singleShot(0, self._schedule)
 
     def wheelEvent(self, e):
         self._mgr.media.volume(e.angleDelta().y() > 0)
@@ -1740,6 +1770,7 @@ class DesktopWidgetManager(QObject):
         self.news = NewsFeed(self)
         self.clock: Optional[ClockWidget] = None
         self.music: Optional[NowPlayingWidget] = None
+        self.extras: Dict[str, QWidget] = {}            # more_widgets.py: weather, calendar, system…
         self.lock_clock = LockClock(self)
         self._raised = False
         self._save_timer = QTimer(self)
@@ -1758,6 +1789,17 @@ class DesktopWidgetManager(QObject):
         self.media.changed.connect(self._sync_music_visibility)
         self.set_enabled("clock", self.cfg["clock"]["enabled"], save=False)
         self.set_enabled("music", self.cfg["music"]["enabled"], save=False)
+        try:
+            import more_widgets
+            self._extra_classes = more_widgets.WIDGET_CLASSES
+            self._extra_titles = more_widgets.EXTRA_WIDGETS
+            self._themes = more_widgets.THEMES
+        except Exception as e:
+            print(f"[desktop_widgets] more widgets unavailable: {e}")
+            self._extra_classes, self._extra_titles, self._themes = {}, {}, {}
+        for key in self._extra_classes:
+            if self.cfg[key].get("enabled"):
+                self.set_extra(key, True, save=False)
         self.lock_screen = LockScreenArt(self)
 
     @property
@@ -1797,13 +1839,41 @@ class DesktopWidgetManager(QObject):
             setattr(self, key, None)
             if key == "music":
                 self.media.release()
-        any_on = self.clock is not None or self.music is not None
+        any_on = bool(self.clock is not None or self.music is not None or getattr(self, "extras", None))
         if any_on and not self._desk_timer.isActive():
             self._desk_timer.start(1200)
         elif not any_on:
             self._desk_timer.stop()
         if save:
             self.save()
+
+    def all_widgets(self):
+        return [w for w in (self.clock, self.music, *self.extras.values()) if w is not None]
+
+    def set_extra(self, key: str, on: bool, save: bool = True):
+        self.cfg[key]["enabled"] = bool(on)
+        w = self.extras.get(key)
+        if on and w is None:
+            w = self._extra_classes[key](self, key)
+            self.extras[key] = w
+            w.place()
+            w.show()
+        elif not on and w is not None:
+            w.hide()
+            w.deleteLater()
+            del self.extras[key]
+        if self.all_widgets() and not self._desk_timer.isActive():
+            self._desk_timer.start(1200)
+        elif not self.all_widgets():
+            self._desk_timer.stop()
+        if save:
+            self.save()
+
+    def set_theme(self, theme: str):
+        self.cfg["theme"] = theme
+        for w in self.extras.values():
+            w.update()
+        self.save()
 
     def _sync_music_visibility(self):
         if self.music is None:
@@ -1837,9 +1907,8 @@ class DesktopWidgetManager(QObject):
 
     def set_size(self, size: str):
         self.cfg["size"] = size
-        for w in (self.clock, self.music):
-            if w is not None:
-                w.apply_size()
+        for w in self.all_widgets():
+            w.apply_size()
         self.save()
 
     def set_auto_hide(self, on: bool):
@@ -1863,7 +1932,7 @@ class DesktopWidgetManager(QObject):
             print("[desktop_widgets] could not read the current lock screen picture; option left off")
 
     def reset_positions(self):
-        for key, w in (("clock", self.clock), ("music", self.music)):
+        for key, w in (("clock", self.clock), ("music", self.music), *self.extras.items()):
             self.cfg[key]["pos"] = None
             if w is not None:
                 w.move(w.default_pos())
@@ -1874,7 +1943,7 @@ class DesktopWidgetManager(QObject):
 
     # background behaviour
     def _keep_on_desktop(self):
-        widgets = [w for w in (self.clock, self.music) if w is not None and w.isVisible()]
+        widgets = [w for w in self.all_widgets() if w.isVisible()]
         if not widgets or self.lock_clock.isVisible():
             return
         if _desktop_is_foreground():
@@ -1934,6 +2003,11 @@ class DesktopWidgetManager(QObject):
               lambda on: self.set_clock_option("glass", on))
         check(clock_menu, "24-hour Time", self.cfg["use_24h"], self.set_24h)
 
+        if self._extra_classes:
+            more = menu.addMenu("More Widgets")
+            for key, (title, _default) in self._extra_titles.items():
+                check(more, title, key in self.extras, lambda on, k=key: self.set_extra(k, on))
+            radio("Widget Theme", list(self._themes.items()), self.cfg.get("theme", "macos"), self.set_theme)
         radio("Widget Size", [(k, v[0]) for k, v in SIZES.items()], self.cfg["size"], self.set_size)
         check(menu, "Hide Music Widget When Nothing Plays", self.cfg["music"].get("auto_hide"), self.set_auto_hide)
         menu.addSeparator()
