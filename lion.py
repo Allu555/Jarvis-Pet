@@ -18,6 +18,7 @@ from activity import ActivityMonitor
 from pet_manager import PetManager
 from reactions import ReactionMonitor
 from pet_link import JarvisLink
+from window_surfaces import shared_provider
 import startup
 
 # ── Win32 constants ───────────────────────────────────────────────────────────
@@ -97,6 +98,10 @@ class LionWindow(QWidget):
 
         self._last_music_state = False
         self._last_auto_talk = time.monotonic()
+
+        # Window ledges the pet can climb onto
+        if settings.get("window_perching", True):
+            self._move.surface_provider = shared_provider()
 
         # Smart context reactions (battery, CPU, late night, breaks)
         self._reactions = ReactionMonitor()
@@ -254,6 +259,7 @@ class LionWindow(QWidget):
             pos_changed
             or self._move.state in (PetState.WALK_LEFT, PetState.WALK_RIGHT, PetState.JUMPING, PetState.FALL, PetState.DRAG)
             or self._is_dragging
+            or self._move.is_perched      # ride smoothly when the window moves
             or (self._bubble and self._bubble.isVisible())
             or (self._media_card and self._media_card.isVisible())
         )
@@ -426,6 +432,15 @@ class LionWindow(QWidget):
         self._bubble.show_message(text, self._move.x, self._move.y, self._pet_size, duration=duration)
 
     def _react_to_landing(self, ev: dict):
+        if ev.get("perched") and not ev.get("thrown"):
+            if random.random() < 0.35:
+                self._move.trigger_happy()
+                self._say(random.choice([
+                    "Nice view from up here! 🪟✨",
+                    "Hop! Made it! 🐾",
+                    "I'm the king of this window! 👑",
+                ]), 2.5)
+            return
         if ev.get("dizzy"):
             self._move.trigger_action("cry")
             self._say(random.choice([
@@ -498,6 +513,12 @@ class LionWindow(QWidget):
         self._settings.set("pet_interactions", enabled, save_now=True)
         PetManager.instance().interactions_enabled = enabled
         self._say("Pets will hang out together 🤝" if enabled else "Pets will keep to themselves 🙈", 2.5)
+
+    def _toggle_window_perching(self, enabled: bool):
+        self._settings.set("window_perching", enabled, save_now=True)
+        for pet in PetManager.instance().pets:
+            pet._move.surface_provider = shared_provider() if enabled else None
+        self._say("Time to climb some windows! 🪟🧗" if enabled else "Staying on the ground 🐾", 2.5)
 
     def _toggle_smart_reactions(self, enabled: bool):
         self._settings.set("smart_reactions", enabled, save_now=True)
@@ -778,6 +799,12 @@ class LionWindow(QWidget):
         reactions_action.setChecked(bool(self._settings.get("smart_reactions", True)))
         reactions_action.toggled.connect(self._toggle_smart_reactions)
         menu.addAction(reactions_action)
+
+        perch_action = QAction("Climb on Windows 🪟", self)
+        perch_action.setCheckable(True)
+        perch_action.setChecked(self._move.surface_provider is not None)
+        perch_action.toggled.connect(self._toggle_window_perching)
+        menu.addAction(perch_action)
 
         meet_action = QAction("Pet Interactions 🤝 (when pets meet)", self)
         meet_action.setCheckable(True)

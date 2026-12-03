@@ -3,7 +3,7 @@ import random
 import time
 from collections import deque
 from enum import Enum, auto
-from typing import Optional
+from typing import Callable, Optional
 from dataclasses import dataclass, field
 
 from PySide6.QtCore import QPoint
@@ -89,12 +89,23 @@ AIR_DRAG          = 0.35    # horizontal velocity lost per second in the air
 GROUND_FRICTION   = 0.80    # horizontal velocity kept per floor bounce
 DIZZY_IMPACT      = 1500.0  # impact speed that makes the pet dizzy
 
+# ── Window perching ───────────────────────────────────────────────────────────
+SURFACE_SINK    = 0.06    # fraction of pet height that overlaps the ledge (feet)
+HOP_CHANCE      = 0.12    # chance an idle pet on the floor hops onto a window
+HOP_CHANCE_PERCHED = 0.05 # chance a perched pet hops to another window
+HOP_MAX_HEIGHT  = 650.0   # px
+HOP_MAX_DIST    = 700.0   # px horizontally
+HOP_OVERSHOOT   = 60.0    # apex this far above the target ledge
+WALK_OFF_CHANCE = 0.3     # at a ledge end: chance to step off instead of turning
+
 
 @dataclass
 class MovementController:
     walk_speed: float = PIXELS_PER_SECOND
     inactivity_sleep: float = INACTIVITY_SLEEP
     follow_cursor: bool = True
+    # Returns window ledges (objects with hwnd/win_left/top/left/right); None = off
+    surface_provider: Optional[Callable[[], list]] = None
 
     _state: PetState = field(default=PetState.IDLE, init=False)
     _x: float = field(default=0.0, init=False)
@@ -106,6 +117,9 @@ class MovementController:
     _bounces: int = field(default=0, init=False)
     _peak_impact: float = field(default=0.0, init=False)
     _landing_event: Optional[dict] = field(default=None, init=False)
+    _perch: Optional[object] = field(default=None, init=False)
+    _hopping: bool = field(default=False, init=False)
+    _last_pet_size: int = field(default=PET_SIZE, init=False)
     _state_until: float = field(default=0.0, init=False)
     _last_user_action: float = field(default_factory=time.monotonic, init=False)
     _screen_width: int = field(default=1920, init=False)
@@ -133,11 +147,18 @@ class MovementController:
     def state(self) -> PetState:
         return self._state
 
+    @property
+    def is_perched(self) -> bool:
+        return self._perch is not None
+
     def set_position(self, x: float, y: float, pet_size: int = PET_SIZE):
+        self._perch = None
         self._x, self._y = self._clamp_to_desktop(float(x), float(y), pet_size)
 
     def start_drag(self, x: float, y: float):
         self._is_dragging = True
+        self._perch = None
+        self._hopping = False
         self._x = x
         self._y = y
         self._vx = 0.0
@@ -277,6 +298,7 @@ class MovementController:
         self._screen_width, self._screen_height = self._get_screen_dimensions()
         # Guard against huge steps (e.g. after the PC wakes from sleep)
         delta = min(delta, 0.05)
+        self._last_pet_size = pet_size
 
         # 1. DRAGGING STATE
         if self._is_dragging or self._state == PetState.DRAG:
@@ -285,6 +307,12 @@ class MovementController:
         # 2. FALLING / THROWN STATE (ballistic physics with bounces)
         if self._state == PetState.FALL:
             self._step_physics(delta, now, pet_size)
+            return
+
+        # 2b. PERCHED ON A WINDOW: ride along / fall when it goes away
+        if self.follow_cursor or self.surface_provider is None:
+            self._perch = None
+        if self._perch is not None and not self._follow_perch(pet_size):
             return
 
         # 3. LANDING STATE
@@ -351,9 +379,13 @@ class MovementController:
             elif self._x >= right and self._state == PetState.WALK_RIGHT:
                 self._transition(PetState.WALK_LEFT)
 
+            # Walking along a window ledge: turn around or step off the end
+            if self._perch is not None and self._check_ledge_ends(pet_size):
+                return
+
             # Multi-monitor: walked off a shorter screen onto a taller one →
             # drop down to the new floor; walked onto a shorter one → step up.
-            if self._state in (PetState.WALK_LEFT, PetState.WALK_RIGHT):
+            if self._perch is None and self._state in (PetState.WALK_LEFT, PetState.WALK_RIGHT):
                 if self._y < floor_y - 20:
                     self._vx = self._vy = 0.0
                     self._was_thrown = False
@@ -396,8 +428,10 @@ class MovementController:
         left, right, floor_y = self._bounds_at(self._x, self._y, pet_size)
         _, top, _, _ = self._virtual_rect()
 
+        old_y = self._y
         self._vy += GRAVITY * delta
-        self._vx *= max(0.0, 1.0 - AIR_DRAG * delta)
+        if not self._hopping:   # hops are aimed precisely, so no drag
+            self._vx *= max(0.0, 1.0 - AIR_DRAG * delta)
         self._x += self._vx * delta
         self._y += self._vy * delta
 
@@ -416,11 +450,19 @@ class MovementController:
 
         # Re-check floor: x may have moved onto a different monitor
         _, _, floor_y = self._bounds_at(self._x, self._y, pet_size)
+
+        # Falling past a window ledge? Land on it.
+        ledge = None
+        if self._vy > 0:
+            ledge = self._ledge_crossed(old_y, pet_size)
+            if ledge is not None:
+                floor_y = min(floor_y, self._stand_y(ledge, pet_size))
+
         if self._y >= floor_y:
             self._y = floor_y
             impact = self._vy
             self._peak_impact = max(self._peak_impact, impact)
-            if impact > BOUNCE_MIN_VY and self._bounces < 4:
+            if self._was_thrown and impact > BOUNCE_MIN_VY and self._bounces < 4:
                 self._bounces += 1
                 self._vy = -impact * FLOOR_RESTITUTION
                 self._vx *= GROUND_FRICTION
@@ -430,10 +472,14 @@ class MovementController:
                 "thrown": self._was_thrown,
                 "impact": self._peak_impact,
                 "bounces": self._bounces,
-                "dizzy": self._peak_impact >= DIZZY_IMPACT,
+                "dizzy": self._was_thrown and self._peak_impact >= DIZZY_IMPACT,
+                "perched": ledge is not None,
+                "hop": self._hopping,
             }
+            self._perch = ledge
             self._vx = self._vy = 0.0
             self._was_thrown = False
+            self._hopping = False
             self._transition(PetState.LAND)
             self._state_until = now + 0.35
 
@@ -462,6 +508,8 @@ class MovementController:
                 ]
                 next_s = random.choice(playful_choices)
             else:
+                if self._try_hop():
+                    return
                 choices = list(IDLE_TRANSITIONS.keys())
                 weights = list(IDLE_TRANSITIONS.values())
                 if s in (PetState.WALK_LEFT, PetState.WALK_RIGHT):
@@ -483,6 +531,119 @@ class MovementController:
         self._state_until = time.monotonic() + random.uniform(lo, hi)
 
     # ── helpers ───────────────────────────────────────────────────────────────
+
+    # ── window perching ───────────────────────────────────────────────────────
+
+    @staticmethod
+    def _stand_y(surface, pet_size: int) -> float:
+        return surface.top - pet_size + pet_size * SURFACE_SINK
+
+    def _surfaces(self, pet_size: int) -> list:
+        """Ledges this pet can stand on (wide enough, on-screen, above floor)."""
+        if self.surface_provider is None or self.follow_cursor:
+            return []
+        try:
+            surfaces = self.surface_provider() or []
+        except Exception:
+            return []
+        _, vt, _, _ = self._virtual_rect()
+        out = []
+        for s in surfaces:
+            if s.right - s.left < pet_size * 0.9:
+                continue
+            sy = self._stand_y(s, pet_size)
+            if sy < vt:
+                continue
+            mid = (s.left + s.right) / 2 - pet_size / 2
+            _, _, floor_y = self._bounds_at(mid, sy, pet_size)
+            if sy > floor_y - 30:
+                continue
+            out.append(s)
+        return out
+
+    def _ledge_crossed(self, old_y: float, pet_size: int):
+        """Highest ledge the pet's feet passed through during this step."""
+        cx = self._x + pet_size / 2
+        best, best_y = None, None
+        for s in self._surfaces(pet_size):
+            sy = self._stand_y(s, pet_size)
+            if old_y <= sy + 1 and self._y >= sy and s.left <= cx <= s.right:
+                if best_y is None or sy < best_y:
+                    best, best_y = s, sy
+        return best
+
+    def _fall_off(self, vx: float = 0.0, vy: float = 0.0):
+        self._perch = None
+        self._hopping = False
+        self._was_thrown = False
+        self._bounces = 0
+        self._peak_impact = 0.0
+        self._vx, self._vy = vx, vy
+        self._transition(PetState.FALL)
+
+    def _follow_perch(self, pet_size: int) -> bool:
+        """Move with the window we're standing on. False if we fell off."""
+        mine = [s for s in self._surfaces(pet_size) if s.hwnd == self._perch.hwnd]
+        if not mine:
+            self._fall_off()
+            return False
+        ref = mine[0]
+        self._x += ref.win_left - self._perch.win_left
+        self._y = self._stand_y(ref, pet_size)
+        cx = self._x + pet_size / 2
+        seg = next((s for s in mine if s.left - 2 <= cx <= s.right + 2), None)
+        if seg is None:     # our spot got covered by another window
+            self._fall_off()
+            return False
+        self._perch = seg
+        return True
+
+    def _check_ledge_ends(self, pet_size: int) -> bool:
+        """Turn around or step off at the ends of the ledge. True if fell."""
+        s = self._perch
+        lo = s.left - pet_size * 0.25
+        hi = s.right - pet_size * 0.75
+        going_left = self._state == PetState.WALK_LEFT
+        going_right = self._state == PetState.WALK_RIGHT
+        if (going_left and self._x <= lo) or (going_right and self._x >= hi):
+            if random.random() < WALK_OFF_CHANCE:
+                direction = -1.0 if going_left else 1.0
+                self._fall_off(vx=direction * self.walk_speed * 1.2, vy=-160.0)
+                return True
+            self._x = lo if going_left else hi
+            self._transition(PetState.WALK_RIGHT if going_left else PetState.WALK_LEFT)
+        return False
+
+    def _try_hop(self) -> bool:
+        """Maybe jump up onto a nearby window ledge (ballistic arc)."""
+        if self.follow_cursor or self.surface_provider is None:
+            return False
+        chance = HOP_CHANCE_PERCHED if self._perch is not None else HOP_CHANCE
+        if random.random() > chance:
+            return False
+        size = self._last_pet_size
+        cx = self._x + size / 2
+        options = []
+        for s in self._surfaces(size):
+            if self._perch is not None and s.hwnd == self._perch.hwnd:
+                continue
+            if s.right - s.left < size:
+                continue
+            height = self._y - self._stand_y(s, size)
+            if not (40.0 <= height <= HOP_MAX_HEIGHT):
+                continue
+            target_cx = min(max(cx, s.left + size * 0.5), s.right - size * 0.5)
+            if abs(target_cx - cx) > HOP_MAX_DIST:
+                continue
+            options.append((height, target_cx - cx))
+        if not options:
+            return False
+        height, dx = random.choice(options)
+        vy = -math.sqrt(2.0 * GRAVITY * (height + HOP_OVERSHOOT))
+        t_total = (-vy / GRAVITY) + math.sqrt(2.0 * HOP_OVERSHOOT / GRAVITY)
+        self._fall_off(vx=dx / t_total, vy=vy)
+        self._hopping = True
+        return True
 
     @staticmethod
     def _virtual_rect() -> tuple[int, int, int, int]:

@@ -264,5 +264,115 @@ class InteractionTests(unittest.TestCase):
         self.assertTrue(d.check([DeletedPet("goku", 100), FakePet("luffy", 150)]))
 
 
+class WindowPerchTests(unittest.TestCase):
+    def setUp(self):
+        from window_surfaces import Surface
+        self.Surface = Surface
+        self.mc = MovementController(follow_cursor=False)
+        _, _, self.floor = self.mc._bounds_at(200, 300, SIZE)
+        self.top = self.floor - 150          # window top edge, above floor
+        self.windows = [Surface(1, 100, self.top, 100, 500)]
+        self.mc.surface_provider = lambda: self.windows
+        self.stand = MovementController._stand_y(self.windows[0], SIZE)
+
+    def _drop_from_above(self, x=250):
+        self.mc.start_drag(x, self.top - 300)
+        time.sleep(0.12)
+        self.mc.end_drag(SIZE)
+        simulate(self.mc, 10)
+
+    def _tick(self, n=1):
+        for _ in range(n):
+            self.mc.update(DT, pet_size=SIZE)
+
+    def test_falls_onto_window_ledge(self):
+        self._drop_from_above()
+        self.assertTrue(self.mc.is_perched)
+        self.assertAlmostEqual(self.mc.y, self.stand, delta=1)
+        self.assertTrue(self.mc.pop_landing_event()["perched"])
+
+    def test_misses_ledge_when_not_above_it(self):
+        self._drop_from_above(x=700)
+        self.assertFalse(self.mc.is_perched)
+        self.assertAlmostEqual(self.mc.y, self.floor, delta=1)
+
+    def test_rides_moving_window(self):
+        self._drop_from_above()
+        x0 = self.mc._x
+        self.windows = [self.Surface(1, 160, self.top - 40, 160, 560)]
+        self._tick()
+        self.assertAlmostEqual(self.mc._x, x0 + 60, delta=1)
+        self.assertAlmostEqual(self.mc._y, self.stand - 40, delta=1)
+        self.assertTrue(self.mc.is_perched)
+
+    def test_falls_when_window_closes(self):
+        self._drop_from_above()
+        self.windows = []
+        self._tick(2)
+        self.assertFalse(self.mc.is_perched)
+        simulate(self.mc, 10)
+        self.assertAlmostEqual(self.mc.y, self.floor, delta=1)
+
+    def test_falls_when_spot_gets_covered(self):
+        self._drop_from_above(x=250)
+        # Another window now covers the middle of the ledge, under the pet
+        self.windows = [self.Surface(1, 100, self.top, 100, 200),
+                        self.Surface(1, 100, self.top, 420, 500)]
+        self._tick()
+        self.assertEqual(self.mc.state, PetState.FALL)
+
+    def test_walks_off_ledge_end(self):
+        self._drop_from_above()
+        simulate_until_idle = 0
+        while self.mc.state == PetState.LAND and simulate_until_idle < 60:
+            self._tick(); simulate_until_idle += 1
+        old = movement.WALK_OFF_CHANCE
+        movement.WALK_OFF_CHANCE = 1.0
+        try:
+            self.mc._transition(PetState.WALK_RIGHT)
+            self.mc._state_until = time.monotonic() + 60
+            for _ in range(int(8 / DT)):
+                self._tick()
+                if self.mc.state == PetState.FALL:
+                    break
+            self.assertEqual(self.mc.state, PetState.FALL)
+            self.assertFalse(self.mc.is_perched)
+        finally:
+            movement.WALK_OFF_CHANCE = old
+
+    def test_hops_up_onto_window(self):
+        self.mc.set_position(250, self.floor, SIZE)
+        old = movement.HOP_CHANCE
+        movement.HOP_CHANCE = 1.0
+        try:
+            self.assertTrue(self.mc._try_hop())
+        finally:
+            movement.HOP_CHANCE = old
+        simulate(self.mc, 10)
+        self.assertTrue(self.mc.is_perched)
+        ev = self.mc.pop_landing_event()
+        self.assertTrue(ev["hop"] and not ev["dizzy"])
+
+    def test_follow_cursor_disables_perching(self):
+        self._drop_from_above()
+        self.mc.follow_cursor = True
+        self.mc.update(DT, cursor_x=10, cursor_y=10, pet_size=SIZE)
+        self.assertFalse(self.mc.is_perched)
+
+    def test_visible_top_edges_occlusion(self):
+        from window_surfaces import visible_top_edges
+        windows = [
+            (10, (300, 0, 500, 400), True),     # front window covers x 300-500 at y=100
+            (20, (100, 100, 800, 600), True),   # back window, top edge y=100
+        ]
+        segs = [(s[3], s[4]) for s in visible_top_edges(windows) if s[0] == 20]
+        self.assertEqual(segs, [(100, 300), (500, 800)])
+
+    def test_real_window_scan_runs(self):
+        from window_surfaces import WindowSurfaceProvider
+        surfaces = WindowSurfaceProvider()()
+        self.assertIsInstance(surfaces, list)
+
+
 if __name__ == "__main__":
     unittest.main()

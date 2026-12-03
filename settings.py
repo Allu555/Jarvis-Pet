@@ -66,6 +66,7 @@ DEFAULTS: Dict[str, Any] = {
     "smart_reactions":  True,
     "jarvis_link":      True,
     "pet_interactions": True,
+    "window_perching":  True,
     "sounds_enabled":   False,
     "start_with_windows": True,
     "always_on_top":    True,
