@@ -263,6 +263,7 @@ from island_fx import IslandFxMixin
 from island_today import TodayMixin
 from island_jarvis import JarvisCardsMixin
 from island_widgets import WidgetsMixin
+from island_media_plus import MediaPlusMixin
 from island_icons import IslandIconsMixin
 try:
     from youtube_video_service import youtube_video_service
@@ -1120,7 +1121,7 @@ class WindowsNotificationWatcher(QThread):
 
 
 class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCardsMixin,
-                   WidgetsMixin, IslandIconsMixin, QWidget):
+                   WidgetsMixin, MediaPlusMixin, IslandIconsMixin, QWidget):
     """
     OriginOS & Apple Dynamic Island Widget for Desktop.
     Features live music equalizer/controls, real-time weather & precision digital clock,
@@ -1639,6 +1640,8 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
 
         # Phase 1 Widgets & F1 ActivityManager
         self._init_widgets()
+        # Phase 2 Media+ Enhancements
+        self._init_media_plus()
 
     # ── Geometry & Morphing Physics ──────────────────────────────────────────
 
@@ -3834,9 +3837,16 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
 
     def wheelEvent(self, event):
         delta = event.angleDelta().y()
+        delta_x = event.angleDelta().x()
         w, h = self._content_w(), self.height()
         pos = self._to_content(event.position())
         modifiers = event.modifiers()
+
+        # Phase 2 (#22): Shift+scroll brightness & horizontal swipe track skip
+        if hasattr(self, "_handle_swipe_or_brightness_wheel"):
+            if self._handle_swipe_or_brightness_wheel(delta, delta_x, modifiers):
+                event.accept()
+                return
 
         # If retracted into top bezel, any mouse scroll smoothly unretracts the island
         if getattr(self, "_is_retracted", False):
