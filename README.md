@@ -31,6 +31,16 @@ Designed with an ultra-lightweight architecture: **~60 MB RAM**, **< 1% idle CPU
 - **Climb on Windows**: Pets hop onto the top edges of your open windows, walk along them, ride along when you drag the window, and tumble off when it closes, minimizes or gets covered. Throw a pet onto a window and it lands there (toggle in the right-click menu).
 - **Pets Meet Each Other**: Spawn several pets and they greet, high-five, gossip, spar or nap together when they cross paths — with special scenes for pairs like Tanjiro & Nezuko, Rengoku vs Akaza, and Spider-Man vs Venom (toggle in the right-click menu).
 - **Smart Reactions**: The pet notices low battery, charging, a maxed-out CPU, late-night sessions, and an hour without a break (toggle in the right-click menu).
+- **Dance to the Beat 🎶**: While music plays, pets bounce in time with the beat. Beats are picked up from your system audio level (toggle in the right-click menu).
+- **Reacts to the Island**:
+  - When a Focus session starts, pets go quiet: no chatter, care nags or meetups.
+  - When a session ends, they celebrate and your pet earns XP.
+  - They also cheer finished to-dos, hop when a download completes, and remind you just before a calendar event.
+- **Pet Packs**: Add your own pets without touching any code. Create `assets/sprites/<name>/` (lowercase letters, digits, `_` or `-`) containing:
+  - an `idle.png` sprite strip: square frames side by side;
+  - a `pet.json` file such as `{"name": "Pixel Frog", "emoji": "🐸"}`.
+
+  Your pet then appears in the Spawn and Switch menus. Any animation you leave out (walking, sleeping, …) uses the shared default sprite. **Right-click → Spawn Another Pet → Add Pet Packs…** opens the folder.
 - **Always-on-Top Click-Through Overlay**: Native Windows Desktop Window Manager (`DWM`) integration with hardware composited alpha transparency.
 
 ---

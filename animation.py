@@ -1,5 +1,7 @@
 from pathlib import Path
 from typing import Dict, Optional, List
+import json
+import re
 import time
 
 from PySide6.QtGui import QPixmap, QImage
@@ -39,6 +41,50 @@ PET_TYPES = {
     "drip_boy": "Allu 🕶️👟",
     "spider_bot": "Spider Mech (Vision Scout) 🕷️🤖",
 }
+
+# ── Pet packs ────────────────────────────────────────────────────────────────
+# Drop a folder into assets/sprites/<key>/ with an idle.png sprite strip and a
+# pet.json like {"name": "Pixel Frog", "emoji": "🐸", "author": "you"} and it
+# shows up in the pet menus. Any animation the pack doesn't include (walk_left,
+# sleep, ...) falls back to the shared sprites in assets/sprites/.
+PACK_FILE = "pet.json"
+_PACK_KEY = re.compile(r"^[a-z0-9][a-z0-9_-]{0,31}$")
+PET_PACKS: Dict[str, str] = {}
+
+
+def discover_pet_packs(sprite_dir: Path = SPRITE_DIR) -> Dict[str, str]:
+    """{key: menu label} for every valid pack folder."""
+    found: Dict[str, str] = {}
+    try:
+        folders = sorted(d for d in sprite_dir.iterdir() if d.is_dir())
+    except OSError:
+        return found
+    for d in folders:
+        if not _PACK_KEY.match(d.name) or not (d / PACK_FILE).is_file() or not (d / "idle.png").is_file():
+            continue
+        try:
+            data = json.loads((d / PACK_FILE).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        name = " ".join(str(data.get("name") or d.name.replace("_", " ").title()).split())[:40]
+        emoji = str(data.get("emoji") or "").strip()[:8]
+        found[d.name] = f"{name} {emoji}".strip()
+    return found
+
+
+def register_pet_packs(sprite_dir: Path = SPRITE_DIR) -> Dict[str, str]:
+    """Adds pack pets to PET_TYPES (built-in pets keep their names)."""
+    for key, label in discover_pet_packs(sprite_dir).items():
+        if key in PET_TYPES and key not in PET_PACKS:
+            continue
+        PET_TYPES[key] = label
+        PET_PACKS[key] = label
+    return dict(PET_PACKS)
+
+
+register_pet_packs()
 
 
 class Animation:

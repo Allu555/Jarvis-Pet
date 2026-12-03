@@ -27,6 +27,15 @@ class PetManager(QObject):
             schedule=lambda delay, fn: QTimer.singleShot(int(delay * 1000), fn)
         )
         self._meet_timer: Optional[QTimer] = None
+        self._focus_quiet = False
+        from island_events import island_bus
+        island_bus().event.connect(self._on_island_event)
+
+    def _on_island_event(self, kind: str, _text: str):
+        if kind == "focus_start":
+            self._focus_quiet = True
+        elif kind in ("focus_end", "focus_done"):
+            self._focus_quiet = False
 
     def register_pet(self, pet: "LionWindow"):
         if pet not in self.pets:
@@ -37,7 +46,7 @@ class PetManager(QObject):
             self._meet_timer.start(500)
 
     def _check_meetings(self):
-        if self.interactions_enabled and len(self.pets) >= 2:
+        if self.interactions_enabled and not self._focus_quiet and len(self.pets) >= 2:
             self._director.check(list(self.pets))
 
     def unregister_pet(self, pet: "LionWindow"):

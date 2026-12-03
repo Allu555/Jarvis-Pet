@@ -181,6 +181,13 @@ class CareStats:
             self.xp += 3
         return self._level_events(before)
 
+    def reward(self, xp: float, happiness: float = 0.0) -> List[str]:
+        """Bonus for something the user achieved (focus session, finished to-do)."""
+        before = self.level
+        self.xp += max(0.0, xp)
+        self.happiness = _clamp(self.happiness + happiness)
+        return self._level_events(before)
+
     def _level_events(self, before: int) -> List[str]:
         return ["level_up"] if self.level > before else []
 

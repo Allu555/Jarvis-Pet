@@ -1,4 +1,5 @@
 import ctypes
+import os
 import ctypes.wintypes
 import random
 import time
@@ -8,12 +9,14 @@ from PySide6.QtCore import Qt, QTimer, QPoint
 from PySide6.QtGui import QPainter, QPixmap, QImage, QAction, QCursor
 from PySide6.QtWidgets import QWidget, QApplication, QMenu
 
-from animation import AnimationController, PET_TYPES
+from animation import AnimationController, PET_PACKS, PET_TYPES, SPRITE_DIR
 from movement import MovementController, STATE_TO_ANIM, PetState
 from settings import Settings, SettingsDialog, parse_rgba_color
 from speech_bubble import SpeechBubble
 from media_card import MediaNotificationCard
 from origin_island import OriginIsland
+from beat import shared_beat
+from island_events import island_bus
 from activity import ActivityMonitor
 from pet_manager import PetManager
 from reactions import ReactionMonitor, seconds_since_last_input
@@ -99,6 +102,8 @@ class LionWindow(QWidget):
 
         self._last_music_state = False
         self._last_auto_talk = time.monotonic()
+        self._beat_pulse = 0.0          # 0..1 squash on each music beat
+        self._focus_quiet = False       # Focus mode on the island: pets keep quiet
 
         # Window ledges the pet can climb onto
         if settings.get("window_perching", True):
@@ -116,6 +121,8 @@ class LionWindow(QWidget):
         if not self.is_secondary and settings.get("jarvis_link", True):
             self._jarvis_link = JarvisLink(self)
             self._jarvis_link.event_received.connect(self._on_jarvis_event)
+
+        island_bus().event.connect(self._on_island_event)
 
         self._build_window()
         self._setup_timer()
@@ -226,8 +233,15 @@ class LionWindow(QWidget):
             if landing:
                 self._react_to_landing(landing)
 
+        # 2a. Dance to the beat: squash in time with the music's peaks
+        pulse = 0.0
+        if self._move.state == PetState.MUSIC and self._settings.get("beat_dance", True):
+            pulse, _energy = shared_beat().poll()
+        beat_changed = abs(pulse - self._beat_pulse) > 0.01
+        self._beat_pulse = pulse
+
         # 2c. Smart context reactions (only one pet speaks for the system)
-        if (not self.is_secondary and not self._jarvis_busy
+        if (not self.is_secondary and not self._jarvis_busy and not self._focus_quiet
                 and self._settings.get("smart_reactions", True)
                 and self._move.state not in (PetState.DRAG, PetState.FALL, PetState.LAND)):
             reaction = self._reactions.poll(now)
@@ -243,7 +257,7 @@ class LionWindow(QWidget):
             self._care_tick()
 
         # 3. Periodic companion chat (every 50-70s)
-        if not self._jarvis_busy and now - self._last_auto_talk > random.uniform(50.0, 70.0):
+        if not self._jarvis_busy and not self._focus_quiet and now - self._last_auto_talk > random.uniform(50.0, 70.0):
             self._last_auto_talk = now
             if self._move.state not in (PetState.DRAG, PetState.FALL, PetState.SLEEP):
                 msg = self._activity.get_context_message()
@@ -269,6 +283,7 @@ class LionWindow(QWidget):
             or self._move.state in (PetState.WALK_LEFT, PetState.WALK_RIGHT, PetState.JUMPING, PetState.FALL, PetState.DRAG)
             or self._is_dragging
             or self._move.is_perched      # ride smoothly when the window moves
+            or self._move.state == PetState.MUSIC and self._settings.get("beat_dance", True)
             or (self._bubble and self._bubble.isVisible())
             or (self._media_card and self._media_card.isVisible())
         )
@@ -277,7 +292,7 @@ class LionWindow(QWidget):
             self._timer.setInterval(target_ms)
 
         # Ultra-low idle usage: only trigger widget repaint when frame advanced or moved
-        if frame_changed or pos_changed or (self._bubble and self._bubble.isVisible()) or (self._media_card and self._media_card.isVisible()):
+        if frame_changed or pos_changed or beat_changed or (self._bubble and self._bubble.isVisible()) or (self._media_card and self._media_card.isVisible()):
             self.update()
 
     # ── Painting ──────────────────────────────────────────────────────────────
@@ -291,6 +306,12 @@ class LionWindow(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        if self._beat_pulse > 0.01:
+            b = self._beat_pulse
+            size = float(self._pet_size)
+            painter.translate(size / 2.0, size)
+            painter.scale(1.0 + 0.05 * b, 1.0 - 0.09 * b)
+            painter.translate(-size / 2.0, -size)
         painter.drawPixmap(0, 0, self._current_pixmap)
         painter.end()
 
@@ -501,6 +522,41 @@ class LionWindow(QWidget):
                 self._move.trigger_action("idle")
             self._jarvis_busy = False
 
+    def _on_island_event(self, kind: str, text: str):
+        """Things that happen on the Origin Island (see island_events.py)."""
+        if kind == "focus_start":
+            self._focus_quiet = True
+            if self._bubble.isVisible():
+                self._bubble.hide()
+            if not self.is_secondary and not self._paused:
+                self._move.hold_action("sit", 2.5)
+                self._say("Focus time! I'll keep quiet 🤫", 2.5)
+            return
+        if kind in ("focus_end", "focus_done"):
+            self._focus_quiet = False
+        if self._paused or self._is_dragging or self._move.state in (PetState.DRAG, PetState.FALL):
+            return
+        primary = not self.is_secondary
+        if kind == "focus_done":
+            # every pet celebrates; the primary one says so and earns XP
+            self._move.hold_action("jump" if self.is_secondary else "happy", 2.5)
+            if primary:
+                events = self._care.reward(20, happiness=10)
+                self._say(f"🎉 {text} of focus — proud of you!", 4.0)
+                if events:   # let the celebration be read before a level-up bubble
+                    QTimer.singleShot(4200, lambda ev=events: self._handle_care_events(ev))
+        elif self._focus_quiet:
+            return
+        elif kind == "download_done" and primary:
+            self._move.hold_action("jump", 1.2)
+        elif kind == "todo_done" and primary:
+            self._move.hold_action("happy", 1.5)
+            self._handle_care_events(self._care.reward(4, happiness=3))
+            self._say("✅ One down!", 2.0)
+        elif kind == "calendar_soon" and primary:
+            self._move.hold_action("idea", 2.5)
+            self._say(f"⏰ {text} starts soon!", 4.0)
+
     # ── Pet-to-pet interaction actor interface (see interactions.py) ─────────
 
     def is_available_for_interaction(self) -> bool:
@@ -559,6 +615,8 @@ class LionWindow(QWidget):
             self._move.trigger_jump()
 
     def _handle_care_events(self, events):
+        if self._focus_quiet:
+            events = [e for e in events if not e.startswith("nag:")]
         for ev in events:
             if ev == "level_up":
                 lvl = self._care.level
@@ -647,6 +705,7 @@ class LionWindow(QWidget):
             ("Alien Pet 👽", "alien"),
             ("JCB Digger 🚜", "jcb"),
         ]
+        pet_options += [(f"{label}  · pack", key) for key, label in PET_PACKS.items()]
         for label, pkey in pet_options:
             act = QAction(label, self)
             act.triggered.connect(lambda checked=False, pk=pkey: self._spawn_new_pet(pk))
@@ -656,6 +715,9 @@ class LionWindow(QWidget):
         rnd_act = QAction("🎲 Spawn Random Pet", self)
         rnd_act.triggered.connect(self._spawn_random_pet)
         spawn_menu.addAction(rnd_act)
+        packs_act = QAction("📂 Add Pet Packs… (open pets folder)", self)
+        packs_act.triggered.connect(self._open_pet_packs_folder)
+        spawn_menu.addAction(packs_act)
 
         menu.addSeparator()
 
@@ -916,6 +978,12 @@ class LionWindow(QWidget):
         perch_action.setChecked(self._move.surface_provider is not None)
         perch_action.toggled.connect(self._toggle_window_perching)
         menu.addAction(perch_action)
+
+        beat_action = QAction("Dance to the Beat 🎶", self)
+        beat_action.setCheckable(True)
+        beat_action.setChecked(bool(self._settings.get("beat_dance", True)))
+        beat_action.toggled.connect(lambda on: self._settings.set("beat_dance", bool(on), save_now=True))
+        menu.addAction(beat_action)
 
         meet_action = QAction("Pet Interactions 🤝 (when pets meet)", self)
         meet_action.setCheckable(True)
@@ -1250,6 +1318,14 @@ class LionWindow(QWidget):
                 self._bubble.show_message("Hanging upside down in a cozy pink web hammock... 💤🕸️🌸", self._move.x, self._move.y, self._pet_size, duration=3.0)
             else:
                 self._bubble.show_message("Taking a peaceful nap... 💤", self._move.x, self._move.y, self._pet_size, duration=2.5)
+
+    def _open_pet_packs_folder(self):
+        """Pet packs live in assets/sprites/<name>/ (idle.png + pet.json)."""
+        try:
+            os.startfile(str(SPRITE_DIR))
+        except Exception:
+            pass
+        self._say("Drop a folder with idle.png + pet.json here,\nthen restart me to meet your new pet! 🐾", 5.0)
 
     def _select_pet(self, pet_key: str):
         if self._anim.pet_type == pet_key:

@@ -700,5 +700,87 @@ class IcsCalendarTests(unittest.TestCase):
         self.assertEqual(event_days([allday]), {dt.date(2026, 12, 3), dt.date(2026, 12, 4)})
 
 
+class BeatTests(unittest.TestCase):
+    def test_onsets_on_kicks_not_on_steady_level(self):
+        from beat import BeatDetector
+        bd = BeatDetector()
+        beats = []
+        t = 0.0
+        for i in range(200):                    # 120 BPM kick over a quiet bed, 25 ms frames
+            t = i * 0.025
+            level = 0.8 if i % 20 == 0 else 0.15
+            if bd.feed(level, t):
+                beats.append(round(t, 3))
+        self.assertGreaterEqual(len(beats), 8)
+        gaps = {round(b - a, 2) for a, b in zip(beats, beats[1:])}
+        self.assertEqual(gaps, {0.5})
+        self.assertGreater(bd.pulse(beats[-1] + 0.01), 0.8)
+        self.assertEqual(bd.pulse(beats[-1] + 0.3), 0.0)
+
+        steady = BeatDetector()
+        hits = sum(steady.feed(0.5, i * 0.025) for i in range(200))
+        self.assertLessEqual(hits, 1)           # only the very first frame can count
+        silent = BeatDetector()
+        self.assertFalse(any(silent.feed(0.03, i * 0.025) for i in range(100)))
+
+    def test_shared_beat_rate_limits_sampling(self):
+        from beat import _SharedBeat
+        calls, t = [], [0.0]
+        sb = _SharedBeat(sampler=lambda: calls.append(1) or 0.9, clock=lambda: t[0])
+        sb.poll(); sb.poll(); sb.poll()
+        self.assertEqual(len(calls), 1)
+        t[0] = 0.03
+        pulse, _ = sb.poll()
+        self.assertEqual(len(calls), 2)
+
+
+class PetPackTests(unittest.TestCase):
+    def test_discovery_and_registration(self):
+        import animation
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            (root / "frog").mkdir()
+            (root / "frog" / "idle.png").write_bytes(b"x")
+            (root / "frog" / "pet.json").write_text('{"name": "Pixel  Frog", "emoji": "🐸"}', encoding="utf-8")
+            (root / "noidle").mkdir()
+            (root / "noidle" / "pet.json").write_text("{}", encoding="utf-8")
+            (root / "Bad Name").mkdir()
+            (root / "Bad Name" / "idle.png").write_bytes(b"x")
+            (root / "Bad Name" / "pet.json").write_text("{}", encoding="utf-8")
+            (root / "broken").mkdir()
+            (root / "broken" / "idle.png").write_bytes(b"x")
+            (root / "broken" / "pet.json").write_text("{nope", encoding="utf-8")
+            (root / "goku").mkdir()
+            (root / "goku" / "idle.png").write_bytes(b"x")
+            (root / "goku" / "pet.json").write_text('{"name": "Imposter"}', encoding="utf-8")
+            self.assertEqual(animation.discover_pet_packs(root),
+                             {"frog": "Pixel Frog 🐸", "goku": "Imposter"})
+            before = dict(animation.PET_TYPES)
+            try:
+                animation.register_pet_packs(root)
+                self.assertEqual(animation.PET_TYPES["frog"], "Pixel Frog 🐸")
+                self.assertEqual(animation.PET_TYPES["goku"], before["goku"])   # built-ins win
+            finally:
+                animation.PET_TYPES.clear(); animation.PET_TYPES.update(before)
+                animation.PET_PACKS.pop("frog", None)
+
+
+class IslandEventReactionTests(unittest.TestCase):
+    def test_reward_and_focus_quiet(self):
+        from pet_care import CareStats, xp_for_level
+        c = CareStats()
+        c.xp = xp_for_level(2) - 5
+        self.assertEqual(c.reward(20, happiness=10), ["level_up"])
+        self.assertEqual(c.reward(-50), [])          # never takes XP away
+
+        from pet_manager import PetManager
+        from island_events import island_bus
+        pm = PetManager.instance()
+        island_bus().emit("focus_start", "25 minute focus")
+        self.assertTrue(pm._focus_quiet)
+        island_bus().emit("focus_done", "25 minutes")
+        self.assertFalse(pm._focus_quiet)
+
+
 if __name__ == "__main__":
     unittest.main()

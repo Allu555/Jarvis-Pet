@@ -68,6 +68,7 @@ DEFAULTS: Dict[str, Any] = {
     "pet_interactions": True,
     "window_perching":  True,
     "care_reminders":   True,
+    "beat_dance":       True,
     "sounds_enabled":   False,
     "start_with_windows": True,
     "always_on_top":    True,
