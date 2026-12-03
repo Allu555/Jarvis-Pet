@@ -93,8 +93,8 @@ DIZZY_IMPACT      = 1500.0  # impact speed that makes the pet dizzy
 SURFACE_SINK    = 0.06    # fraction of pet height that overlaps the ledge (feet)
 HOP_CHANCE      = 0.30    # chance an idle/walking pet hops onto a window
 HOP_CHANCE_PERCHED = 0.08 # chance a perched pet hops to another window
-HOP_MAX_HEIGHT  = 650.0   # px
-HOP_MAX_DIST    = 700.0   # px horizontally
+HOP_MAX_HEIGHT  = 1100.0  # px (allows reaching high windows from taskbar)
+HOP_MAX_DIST    = 900.0   # px horizontally
 HOP_OVERSHOOT   = 60.0    # apex this far above the target ledge
 WALK_OFF_CHANCE = 0.3     # at a ledge end: chance to step off instead of turning
 CLIMB_REACH     = 160.0   # "Climb" walks over until the ledge is this close, then hops
@@ -451,9 +451,10 @@ class MovementController:
             self._x = right
             self._vx = -abs(self._vx) * WALL_RESTITUTION
 
-        # Ceiling
-        if self._y < top:
-            self._y = float(top)
+        # Ceiling (allow transparent top margin above screen when hopping onto high windows)
+        ceiling = float(top) - pet_size * 0.65
+        if self._y < ceiling:
+            self._y = ceiling
             self._vy = abs(self._vy) * 0.4
 
         # Re-check floor: x may have moved onto a different monitor
@@ -560,7 +561,7 @@ class MovementController:
             if s.right - s.left < pet_size * 0.9:
                 continue
             sy = self._stand_y(s, pet_size)
-            if sy < vt:
+            if sy < vt - pet_size * 0.65:
                 continue
             mid = (s.left + s.right) / 2 - pet_size / 2
             _, _, floor_y = self._bounds_at(mid, sy, pet_size)

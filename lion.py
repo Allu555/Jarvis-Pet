@@ -679,6 +679,8 @@ class LionWindow(QWidget):
         """Immediately leap onto an open, non-maximized window ledge."""
         if self._move.surface_provider is None:
             self._toggle_window_perching(True)
+        if self._move.follow_cursor:
+            self._move.follow_cursor = False
         if self._paused:
             self._toggle_pause(False)
         result = self._move.climb_now()
