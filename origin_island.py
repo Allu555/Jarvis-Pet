@@ -265,6 +265,9 @@ from island_jarvis import JarvisCardsMixin
 from island_widgets import WidgetsMixin
 from island_media_plus import MediaPlusMixin
 from island_productivity import ProductivityMixin
+from island_notify import NotifyMixin
+from island_feeds import FeedsMixin
+from island_visuals import VisualsMixin
 from island_icons import IslandIconsMixin
 try:
     from youtube_video_service import youtube_video_service
@@ -1122,7 +1125,8 @@ class WindowsNotificationWatcher(QThread):
 
 
 class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCardsMixin,
-                   WidgetsMixin, MediaPlusMixin, ProductivityMixin, IslandIconsMixin, QWidget):
+                   WidgetsMixin, MediaPlusMixin, ProductivityMixin,
+                   NotifyMixin, FeedsMixin, VisualsMixin, IslandIconsMixin, QWidget):
     """
     OriginOS & Apple Dynamic Island Widget for Desktop.
     Features live music equalizer/controls, real-time weather & precision digital clock,
@@ -1645,6 +1649,10 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
         self._init_media_plus()
         # Phase 3 Productivity & Quick Command Bar
         self._init_productivity()
+        # Phase 4-6 Notifications, Feeds & Visuals
+        self._init_notify()
+        self._init_feeds()
+        self._init_visuals()
 
     # ── Geometry & Morphing Physics ──────────────────────────────────────────
 
