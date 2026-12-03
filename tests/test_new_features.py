@@ -443,5 +443,91 @@ class DownloadTrackerTests(unittest.TestCase):
         self.assertEqual(format_bytes(5 * 1024 ** 3), "5.0 GB")
 
 
+class PetCareTests(unittest.TestCase):
+    def _stats(self, **kw):
+        from pet_care import CareStats
+        return CareStats(last=1000.0, **kw)
+
+    def test_decay_over_an_hour_awake(self):
+        s = self._stats()
+        for i in range(1, 61):                         # 60 one-minute ticks
+            s.advance(1000.0 + i * 60, sleeping=False, user_active=True)
+        self.assertAlmostEqual(s.fullness, 70, delta=0.5)
+        self.assertAlmostEqual(s.happiness, 72, delta=0.5)
+        self.assertAlmostEqual(s.energy, 74, delta=0.5)
+        self.assertAlmostEqual(s.xp, 120, delta=1)
+
+    def test_sleeping_restores_energy(self):
+        s = self._stats(energy=10)
+        for i in range(1, 61):
+            s.advance(1000.0 + i * 60, sleeping=True, user_active=False)
+        self.assertGreater(s.energy, 50)
+        self.assertEqual(s.xp, 0)
+
+    def test_multiple_windows_do_not_double_count(self):
+        a = self._stats()
+        for i in range(1, 61):
+            t = 1000.0 + i * 60
+            a.advance(t, False, True)
+            a.advance(t, False, True)                  # second window, same instant
+        self.assertAlmostEqual(a.fullness, 70, delta=0.5)
+
+    def test_long_gap_is_gentle(self):
+        from pet_care import OFFLINE_FLOOR
+        s = self._stats(fullness=90, happiness=90, energy=10)
+        self.assertEqual(s.advance(1000.0 + 3 * 24 * 3600, False, True), [])
+        self.assertEqual(s.fullness, OFFLINE_FLOOR)
+        self.assertEqual(s.happiness, OFFLINE_FLOOR)
+        self.assertEqual(s.energy, 100.0)
+        low = self._stats(fullness=20)
+        low.advance(1000.0 + 24 * 3600, False, True)
+        self.assertEqual(low.fullness, 20, "never pushed lower while away")
+
+    def test_feed_play_and_refusals(self):
+        s = self._stats(fullness=40, energy=50, happiness=40)
+        msg, anim, _ = s.feed("onigiri", 0)
+        self.assertEqual((anim, s.fullness), ("happy", 80))
+        s.fullness = 99
+        msg, anim, _ = s.feed("cake", 0)
+        self.assertIn("stuffed", msg)
+        s.energy = 5
+        msg, anim, _ = s.play(0)
+        self.assertIn("sleepy", msg)
+        s.energy = 50
+        msg, anim, _ = s.play(0)
+        self.assertEqual(anim, "jump")
+        self.assertEqual(s.happiness, 66)              # 40 + 6 (onigiri) + 20
+
+    def test_level_up_event(self):
+        from pet_care import xp_for_level
+        s = self._stats(xp=xp_for_level(2) - 1)
+        _, _, events = s.feed("apple", 0)
+        self.assertEqual(events, ["level_up"])
+        self.assertEqual(s.level, 2)
+
+    def test_nag_once_per_cooldown(self):
+        from pet_care import NAG_COOLDOWN
+        s = self._stats(fullness=10)
+        self.assertIn("nag:hungry", s.advance(1060.0, False, True))
+        self.assertEqual(s.advance(1120.0, False, True), [])
+        s.last = 1000.0 + NAG_COOLDOWN
+        self.assertIn("nag:hungry", s.advance(1000.0 + NAG_COOLDOWN + 60, False, True))
+
+    def test_store_roundtrip(self):
+        import tempfile
+        from pathlib import Path
+        from pet_care import CareStore
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "care.json"
+            st = CareStore(path)
+            st.get("goku").xp = 500
+            st.save()
+            again = CareStore(path)
+            self.assertEqual(again.get("goku").xp, 500)
+            self.assertEqual(again.get("goku").level, 6)
+            path.write_text("{corrupt", encoding="utf-8")
+            self.assertEqual(CareStore(path).get("goku").xp, 0)   # survives bad file
+
+
 if __name__ == "__main__":
     unittest.main()

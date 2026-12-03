@@ -26,6 +26,7 @@ Designed with an ultra-lightweight architecture: **~60 MB RAM**, **< 1% idle CPU
   - `sleep` & `wake`: Resting after inactivity with animated Zzz and natural wake-up.
   - `happy`, `shrug`, `sit`, `jump`, `roar`, `cry`, `blink`, and more.
 - **Interactive Controls**: Click to play, double-click for eureka reactions, and right-click for the context menu.
+- **Care & Level-Ups**: Every pet has fullness 🍖, energy ⚡ and happiness 💖 that drift over time. Feed it (🍎 🍙 🍰), play, or tuck it in for a nap from **Right-click → Care**. Pets earn XP while keeping you company and celebrate each level-up; their mood changes how they behave. They never die, and stats stay gentle while the app is closed.
 - **Throw Physics**: Flick a pet and it flies, bounces off screen edges and the floor, and gets dizzy after a hard slam. Works across multiple monitors.
 - **Climb on Windows**: Pets hop onto the top edges of your open windows, walk along them, ride along when you drag the window, and tumble off when it closes, minimizes or gets covered. Throw a pet onto a window and it lands there (toggle in the right-click menu).
 - **Pets Meet Each Other**: Spawn several pets and they greet, high-five, gossip, spar or nap together when they cross paths — with special scenes for pairs like Tanjiro & Nezuko, Rengoku vs Akaza, and Spider-Man vs Venom (toggle in the right-click menu).

@@ -16,7 +16,8 @@ from media_card import MediaNotificationCard
 from origin_island import OriginIsland
 from activity import ActivityMonitor
 from pet_manager import PetManager
-from reactions import ReactionMonitor
+from reactions import ReactionMonitor, seconds_since_last_input
+from pet_care import care_store, SNACKS, NAG_MESSAGES
 from pet_link import JarvisLink
 from window_surfaces import shared_provider
 import startup
@@ -105,6 +106,9 @@ class LionWindow(QWidget):
 
         # Smart context reactions (battery, CPU, late night, breaks)
         self._reactions = ReactionMonitor()
+
+        # Pet care: needs, mood & levels (see pet_care.py)
+        self._next_care_tick = time.monotonic() + 5.0
 
         # JARVIS body link: the primary pet animates & speaks JARVIS's replies
         self._jarvis_busy = False
@@ -232,6 +236,11 @@ class LionWindow(QWidget):
                 self._move.trigger_action(reaction.anim)
                 self._bubble.show_message(reaction.message, self._move.x, self._move.y,
                                           self._pet_size, duration=reaction.duration)
+
+        # 2d. Pet care: needs, mood-driven behaviour, level-ups
+        if now >= self._next_care_tick:
+            self._next_care_tick = now + 5.0
+            self._care_tick()
 
         # 3. Periodic companion chat (every 50-70s)
         if not self._jarvis_busy and now - self._last_auto_talk > random.uniform(50.0, 70.0):
@@ -378,8 +387,9 @@ class LionWindow(QWidget):
                             self._move.x, self._move.y, self._pet_size, duration=3.5
                         )
                 else:
-                    # Single click reaction
+                    # Single click reaction (also a little head-pat)
                     self._last_auto_talk = now
+                    self._handle_care_events(self._care.pat(time.time()))
                     song = self._activity._detect_song()
                     if song:
                         self._media_card.show_card(song, self._move.x, self._move.y, self._pet_size, duration=8.0)
@@ -432,6 +442,8 @@ class LionWindow(QWidget):
         self._bubble.show_message(text, self._move.x, self._move.y, self._pet_size, duration=duration)
 
     def _react_to_landing(self, ev: dict):
+        if ev.get("thrown"):
+            self._handle_care_events(self._care.fun(time.time(), ouch=bool(ev.get("dizzy"))))
         if ev.get("perched") and not ev.get("thrown"):
             if random.random() < 0.35:
                 self._move.trigger_happy()
@@ -513,6 +525,72 @@ class LionWindow(QWidget):
         self._settings.set("pet_interactions", enabled, save_now=True)
         PetManager.instance().interactions_enabled = enabled
         self._say("Pets will hang out together 🤝" if enabled else "Pets will keep to themselves 🙈", 2.5)
+
+    # ── Pet care ──────────────────────────────────────────────────────────────
+
+    @property
+    def _care(self):
+        return care_store().get(self.pet_type)
+
+    def _care_tick(self):
+        care = self._care
+        state = self._move.state
+        user_active = not self._paused and seconds_since_last_input() < 120
+        events = care.advance(time.time(), sleeping=(state == PetState.SLEEP),
+                              user_active=user_active)
+        self._handle_care_events(events)
+        care_store().maybe_save()
+
+        # Mood nudges the pet's behaviour while it's just hanging around
+        if self._paused or self._jarvis_busy or state != PetState.IDLE:
+            return
+        mood, roll = care.mood(), random.random()
+        if mood == "tired" and roll < 0.15:
+            self._move.trigger_sleep()
+        elif mood in ("sad", "hungry") and roll < 0.08:
+            self._move.trigger_sad()
+        elif mood == "happy" and roll < 0.06:
+            self._move.trigger_jump()
+
+    def _handle_care_events(self, events):
+        for ev in events:
+            if ev == "level_up":
+                lvl = self._care.level
+                self._move.hold_action("jump", 2.5)
+                self._say(f"⭐ LEVEL UP! ⭐\nI'm now level {lvl}! Thanks for hanging out 💖", 4.5)
+                if self._island:
+                    try:
+                        self._island.trigger_pet_emotion("happy")
+                    except Exception:
+                        pass
+            elif ev.startswith("nag:") and self._settings.get("care_reminders", True):
+                if self._jarvis_busy or self._paused or self._bubble.isVisible():
+                    continue
+                self._move.trigger_sad()
+                self._say(NAG_MESSAGES.get(ev[4:], ""), 5.0)
+
+    def _care_feed(self, snack: str):
+        msg, anim, events = self._care.feed(snack, time.time())
+        self._care_respond(msg, anim, events)
+
+    def _care_play(self):
+        msg, anim, events = self._care.play(time.time())
+        self._care_respond(msg, anim, events)
+
+    def _care_nap(self):
+        self._move.trigger_sleep()
+        self._say("Nap time… 😴💤", 2.5)
+
+    def _care_respond(self, msg: str, anim: str, events):
+        self._last_auto_talk = time.monotonic()
+        self._move.trigger_action(anim)
+        self._say(msg, 3.0)
+        care_store().save()
+        if events:
+            QTimer.singleShot(2200, lambda: self._handle_care_events(events))
+
+    def _toggle_care_reminders(self, enabled: bool):
+        self._settings.set("care_reminders", enabled, save_now=True)
 
     def _toggle_window_perching(self, enabled: bool):
         self._settings.set("window_perching", enabled, save_now=True)
@@ -784,6 +862,33 @@ class LionWindow(QWidget):
             act = QAction(label, self)
             act.triggered.connect(lambda checked=False, a=anim: self._play_custom_action(a))
             actions_menu.addAction(act)
+
+        # Care: needs, feeding, play & level
+        care = self._care
+        care_menu = menu.addMenu(f"Care 💖  (Lv {care.level})")
+        status_act = QAction(care.status_line(), self)
+        status_act.setEnabled(False)
+        care_menu.addAction(status_act)
+        xp_act = QAction(f"XP to next level: {care.level_progress() * 100:.0f}%", self)
+        xp_act.setEnabled(False)
+        care_menu.addAction(xp_act)
+        care_menu.addSeparator()
+        for key, (label, _, _) in SNACKS.items():
+            feed_act = QAction(f"Feed {label}", self)
+            feed_act.triggered.connect(lambda checked=False, k=key: self._care_feed(k))
+            care_menu.addAction(feed_act)
+        play_act = QAction("Play 🎾", self)
+        play_act.triggered.connect(self._care_play)
+        care_menu.addAction(play_act)
+        nap_act = QAction("Tuck in for a nap 😴", self)
+        nap_act.triggered.connect(self._care_nap)
+        care_menu.addAction(nap_act)
+        care_menu.addSeparator()
+        remind_act = QAction("Remind me when my pet needs something 🔔", self)
+        remind_act.setCheckable(True)
+        remind_act.setChecked(bool(self._settings.get("care_reminders", True)))
+        remind_act.toggled.connect(self._toggle_care_reminders)
+        care_menu.addAction(remind_act)
 
         menu.addSeparator()
 
@@ -1375,6 +1480,7 @@ class LionWindow(QWidget):
     # ── Cleanup ───────────────────────────────────────────────────────────────
 
     def closeEvent(self, event):
+        care_store().save()
         PetManager.instance().unregister_pet(self)
         self._timer.stop()
         self._bubble.close()
