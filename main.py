@@ -134,6 +134,10 @@ def main():
         # Single primary pet from saved settings
         primary_window = LionWindow(settings, is_secondary=False)
 
+    # System tray: find pets, pause, focus, settings, quit
+    from tray import install_tray
+    _tray = install_tray(primary_window, app.windowIcon())  # noqa: F841 (kept alive)
+
     def _trim_working_set():
         gc.collect()
         if sys.platform == "win32":

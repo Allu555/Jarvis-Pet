@@ -176,6 +176,8 @@ The entire suite is engineered for zero system lag and minimal resource consumpt
 | **Phone Link Remote** | Click Phone icon on Island shelf |
 | **Settings Dialog** | Right-click pet → Settings ⚙️ |
 | **Throw Pet** | Drag and flick, then release mid-motion |
+| **Find My Pets** | Click the PixelPet tray icon. It brings every pet to the front and rescues any stranded on an unplugged monitor. |
+| **Tray Menu** | Right-click the tray icon: Pause all pets, Spawn a pet, Show Island, Focus 25 min, Settings, Quit |
 
 ---
 
