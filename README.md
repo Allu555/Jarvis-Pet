@@ -95,6 +95,17 @@ Floating interactive top-notch overlay inspired by modern mobile dynamic islands
 - **Vision Grounding**: Set-of-Marks visual perception (`nvidia/nemotron-3.5-super-vl-120b-a12b`) for precise UI element localization.
 - **Direct App Control**: Native window management (`user32.dll`), full-screen window maximization, PWA launch, and intelligent Spotify search & playback.
 - **Pet as JARVIS's Body**: While JARVIS runs, the primary pet listens, thinks, works and speaks the replies in its speech bubble (local UDP bridge on port `47651`, override with `PET_BRIDGE_PORT`).
+- **Reminders That Stick ⏰**: Say "remind me to call mum tomorrow at 5pm", "remind me every weekday at 9 to stand up" or "remind me in 20 minutes to check the oven".
+  - Reminders survive restarts. One missed while your PC was off fires once when JARVIS starts again.
+  - When a reminder fires, JARVIS speaks it and shows it on the Island, even during Focus.
+  - "What are my reminders?" and "cancel my reminder to call mum" also work.
+- **Routines**: "Run my morning routine" plays a named list of commands (weather → to-do list → reminders by default).
+  - Ask JARVIS to create new routines, optionally at a set time on weekdays or every day.
+  - Routines are stored in `%APPDATA%\PixelPet\routines.json`.
+- **Approve / Deny on the Island 🛡️**: Before a risky action, such as deleting a document or running a dangerous shell command, JARVIS asks out loud and shows an **Approve / Deny** card on the Island.
+  - You can tap the card or answer by voice, and whichever comes first counts.
+  - No answer within 25 seconds means no.
+- **Summarize the Screen**: "Summarize this page" reads the text in the active window with Windows' built-in OCR and gives a short spoken summary using your configured model. When the window has mostly pictures or video, JARVIS describes the screen instead.
 - **Hands-Free Speech Engine**:
   - **Wake Word**: `openWakeWord` (`hey_jarvis_v0.1` ONNX) operating at < 0.5% CPU.
   - **Speech-to-Text (STT)**: `faster-whisper` (`small.en`) with custom prompt biasing.

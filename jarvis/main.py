@@ -53,7 +53,8 @@ from audio.listener import Listener
 from audio.speaker  import speak, stop_speaking, reset_stop
 from brain.agent    import run_agent
 from ui.overlay     import Overlay, start_tray
-from pet_bridge     import notify as pet_notify, notify_status as pet_notify_status
+from pet_bridge     import notify as pet_notify, notify_status as pet_notify_status, notify_reminder
+from reminders      import Scheduler, reminder_store, routine_store
 
 
 # ─── Validate LLM Backend (Ollama or NVIDIA API key) ────────────────────────
@@ -140,6 +141,22 @@ def handle_command(text: str):
     finally:
         _status("Idle")
         listener.enter_followup_mode(timeout=6.0)
+
+
+# ─── Reminders & routines ─────────────────────────────────────────────────────
+
+def _on_reminder(r: dict):
+    msg = r.get("message", "your reminder")
+    notify_reminder(msg)                      # island card + pet bubble
+    if _paused.is_set():
+        return
+    lead = "you missed a reminder while I was away" if r.get("late") else "here is your reminder"
+    _speak(f"Sir, {lead}: {msg}.")
+
+
+def _on_routine(name: str):
+    if not _paused.is_set():
+        threading.Thread(target=handle_command, args=(f"run my {name} routine",), daemon=True).start()
 
 
 # ─── Hotkeys ──────────────────────────────────────────────────────────────────
@@ -240,6 +257,9 @@ def main():
     )
     _speak(greeting)
     _status("Idle")
+
+    # Reminders (persisted) and scheduled routines
+    Scheduler(reminder_store(), routine_store(), _on_reminder, _on_routine).start()
 
     # Auto-deploy 3D Spider Recon Drone
     try:

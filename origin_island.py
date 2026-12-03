@@ -261,6 +261,7 @@ from phone_drop_service import PhoneDropService
 from island_downloads import DownloadActivityMixin
 from island_fx import IslandFxMixin
 from island_today import TodayMixin
+from island_jarvis import JarvisCardsMixin
 try:
     from youtube_video_service import youtube_video_service
 except Exception:
@@ -1116,7 +1117,7 @@ class WindowsNotificationWatcher(QThread):
         self._running = False
 
 
-class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, QWidget):
+class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCardsMixin, QWidget):
     """
     OriginOS & Apple Dynamic Island Widget for Desktop.
     Features live music equalizer/controls, real-time weather & precision digital clock,
@@ -1137,6 +1138,7 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, QWidget):
     STATE_NOTIFICATION = "notification"
     STATE_DOWNLOAD = "download"
     STATE_TODAY = "today"
+    STATE_CONFIRM = "confirm"
 
     # Size configurations
     SIZES = {
@@ -1153,6 +1155,7 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, QWidget):
         STATE_NOTIFICATION: (420, 80),
         STATE_DOWNLOAD: (420, 80),
         STATE_TODAY: (420, 212),
+        STATE_CONFIRM: (420, 112),
     }
 
     def __init__(self, settings=None, parent=None):
@@ -1491,6 +1494,7 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, QWidget):
         # Polish effects: unveil sheen, cursor spotlight (see island_fx.py)
         self._init_fx()
         self._init_today()
+        self._init_jarvis_cards()
 
         self._notif_watcher: Optional[WindowsNotificationWatcher] = None
         try:
@@ -3084,6 +3088,7 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, QWidget):
             or (self._state == self.STATE_MUSIC and getattr(self, "_music_show_video", False))
             or self._dl_needs_anim()
             or self._fx_active()
+            or self._confirm_active()
         )
 
         if needs_high_fps:
@@ -3152,7 +3157,7 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, QWidget):
         if new_state in self.SIZES:
             self._wake_timer()
             # Transient cards (notifications, downloads) are not "tabs" to reopen
-            if new_state not in (self.STATE_COMPACT, self.STATE_NOTIFICATION, self.STATE_DOWNLOAD):
+            if new_state not in (self.STATE_COMPACT, self.STATE_NOTIFICATION, self.STATE_DOWNLOAD, self.STATE_CONFIRM):
                 self._last_expanded_tab = new_state
             else:
                 # When collapsing to compact, ensure theater mode is reset for clean next open
@@ -3212,6 +3217,8 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, QWidget):
             self._is_hovered = True
             return
         self._is_hovered = False
+        if self._state == self.STATE_CONFIRM:
+            return              # waiting for Approve / Deny: stay open
         if self._state != self.STATE_COMPACT:
             self._last_expanded_tab = self._state
             self.switch_state(self.STATE_COMPACT)
@@ -3221,6 +3228,8 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, QWidget):
     def _auto_retract_timeout(self):
         cursor_global = QCursor.pos()
         if self.geometry().contains(cursor_global):
+            return
+        if self._state == self.STATE_CONFIRM:
             return
         if not self._is_genuine_music_playing() and not self._pinned:
             self.retract()
@@ -4282,6 +4291,9 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, QWidget):
 
         elif self._state == self.STATE_TODAY:
             return self._today_button_at(pos, w)
+
+        elif self._state == self.STATE_CONFIRM:
+            return self._confirm_button_at(pos, w, h)
 
         return None
 
@@ -5484,6 +5496,10 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, QWidget):
 
         elif self._state == self.STATE_TODAY:
             if self._today_handle_click(pos):
+                return True
+
+        elif self._state == self.STATE_CONFIRM:
+            if self._confirm_handle_click(pos):
                 return True
 
         return False
@@ -8946,6 +8962,8 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, QWidget):
             self._paint_download(p, theme, w, h)
         elif tab == self.STATE_TODAY:
             self._paint_today(p, theme, w, h)
+        elif tab == self.STATE_CONFIRM:
+            self._paint_confirm(p, theme, w, h)
 
     def _paint_notification(self, p: QPainter, theme: dict, w: int, h: int):
         """Renders Windows toast notification with sleek AMOLED dark styling and 1-click actions."""

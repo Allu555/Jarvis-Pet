@@ -84,6 +84,39 @@ def try_fast_intent(command: str) -> tuple[str, dict] | None:
     if re.search(r'^(bye|goodbye|see\s+you|exit|quit)(\s+jarvis)?$', c_lower):
         return ("direct_reply", {"message": "Goodbye, sir! Call me whenever you need me."})
 
+    # ── 0b. Personal assistant (before the time/date catch-all below, which
+    #        would otherwise grab "remind me at dinner time" etc.) ────────────
+    m_rem = re.search(r"^(?:set\s+(?:a\s+)?reminder\s+(?:for\s+|to\s+)?|remind\s+me\s+)(.+)$", c_lower)
+    if m_rem:
+        return ("set_reminder", {"request": m_rem.group(1)})
+    if re.search(r"^(?:what(?:'s|\s+are|\s+is)|list|show|read|check)\s+(?:me\s+)?(?:all\s+)?(?:my\s+|the\s+)?reminders?(?:\s+for\s+today)?$", c_lower) \
+            or c_lower in ("reminders", "my reminders", "do i have any reminders"):
+        return ("list_reminders", {})
+    m_cancel = re.search(r"^(?:cancel|delete|remove|clear)\s+(?:my\s+|the\s+)?(?:reminder\s+(?:to|about|for)\s+(.+)|(.+?)\s+reminder)$", c_lower)
+    if m_cancel:
+        return ("cancel_reminder", {"text": (m_cancel.group(1) or m_cancel.group(2)).strip(" .!?")})
+    m_routine = re.search(r"^(?:run|start|do|begin|play)\s+(?:my\s+|the\s+)?(.+?)\s+routine$", c_lower)
+    if m_routine:
+        return ("run_routine", {"name": m_routine.group(1)})
+    if re.search(r"^(?:what\s+are\s+|list\s+|show\s+)(?:my\s+)?routines$", c_lower):
+        return ("list_routines", {})
+    if re.search(r"^(?:summari[sz]e|tl;?dr|give\s+me\s+(?:a\s+)?(?:summary|tl;?dr)\s+of)\s+(?:this|the|my)?\s*(?:screen|page|window|article|document|doc|email|tab|website)?$", c_lower) \
+            or c_lower in ("summarize", "summarise", "tldr", "tl;dr", "what's this page about", "what is this page about"):
+        return ("summarize_screen", {})
+
+    # ── 6e2. To-do list (shared with the Origin Island "Today" card) ─────────
+    _todo = r"(?:to[\s-]?do(?:s|\s+list)?|task\s+list)"
+    m_todo = re.search(r"^(?:add|put)\s+(.+?)\s+(?:to|on(?:to)?)\s+(?:my\s+|the\s+)?" + _todo + r"$", c_lower)
+    if m_todo:
+        return ("add_todo", {"text": m_todo.group(1).strip(" .!?")})
+    if re.search(r"^(?:what(?:'s|\s+is)\s+on|read|show|list|check)\s+(?:me\s+)?(?:my\s+|the\s+)?" + _todo + r"$", c_lower) \
+            or re.fullmatch(r"(?:my\s+)?" + _todo, c_lower):
+        return ("list_todos", {})
+    m_done = re.search(r"^(?:tick|check|cross)\s+off\s+(?:the\s+)?(.+?)(?:\s+(?:on|from)\s+(?:my\s+|the\s+)?" + _todo + r")?$", c_lower)         or re.search(r"^(?:mark|tick|check|cross)\s+(?:the\s+)?(.+?)\s+(?:as\s+)?(?:done|complete[d]?|off)"
+                     r"(?:\s+(?:on|from)\s+(?:my\s+|the\s+)?" + _todo + r")?$", c_lower)
+    if m_done:
+        return ("complete_todo", {"text": m_done.group(1).strip(" .!?")})
+
     # ── 1. Time / Clock / Date ────────────────────────────────────────────────
     if re.search(r'\b(time|what time|what time is it|what is the time|current time|tell me the time|time please|date|what date|what is the date|today\'s date|current date)\b', c_lower) or c_lower in ("time", "date"):
         return ("get_time", {})
@@ -136,33 +169,6 @@ def try_fast_intent(command: str) -> tuple[str, dict] | None:
         start_desc = m_drag.group(1).strip(" .!?")
         end_desc = m_drag.group(2).strip(" .!?")
         return ("drag_with_description", {"start_description": start_desc, "end_description": end_desc})
-
-    # ── 6e2. To-do list (shared with the Origin Island "Today" card) ─────────
-    _todo = r"(?:to[\s-]?do(?:s|\s+list)?|task\s+list)"
-    m_todo = re.search(r"^(?:add|put)\s+(.+?)\s+(?:to|on(?:to)?)\s+(?:my\s+|the\s+)?" + _todo + r"$", c_lower)
-    if m_todo:
-        return ("add_todo", {"text": m_todo.group(1).strip(" .!?")})
-    if re.search(r"^(?:what(?:'s|\s+is)\s+on|read|show|list|check)\s+(?:me\s+)?(?:my\s+|the\s+)?" + _todo + r"$", c_lower) \
-            or re.fullmatch(r"(?:my\s+)?" + _todo, c_lower):
-        return ("list_todos", {})
-    m_done = re.search(r"^(?:tick|check|cross)\s+off\s+(?:the\s+)?(.+?)(?:\s+(?:on|from)\s+(?:my\s+|the\s+)?" + _todo + r")?$", c_lower)         or re.search(r"^(?:mark|tick|check|cross)\s+(?:the\s+)?(.+?)\s+(?:as\s+)?(?:done|complete[d]?|off)"
-                     r"(?:\s+(?:on|from)\s+(?:my\s+|the\s+)?" + _todo + r")?$", c_lower)
-    if m_done:
-        return ("complete_todo", {"text": m_done.group(1).strip(" .!?")})
-
-    # ── 6f. Reminders ─────────────────────────────────────────────────────────
-    m_rem = re.search(r'remind\s+me\s+(?:in\s+)?(\d+)\s*([a-z]+)?\s+(?:to|that|about)\s+(.+)', c_lower)
-    if not m_rem:
-        m_rem = re.search(r'remind\s+me\s+(?:in\s+)?(\d+)\s*([a-z]+)?', c_lower)
-    if m_rem:
-        val = int(m_rem.group(1))
-        unit = (m_rem.group(2) or "minute").lower()
-        msg = (m_rem.group(3) if len(m_rem.groups()) >= 3 and m_rem.group(3) else "your reminder").strip(" .!?")
-        mult = 60
-        if unit.startswith("s"): mult = 1
-        elif unit.startswith("m"): mult = 60
-        elif unit.startswith("h"): mult = 3600
-        return ("set_reminder", {"seconds": val * mult, "message": msg})
 
     # ── 7. Window Management ──────────────────────────────────────────────────
     m_min = re.search(r'^(?:minimize|hide)(?:\s+(?:the\s+|this\s+)?window)?(?:\s+(.+))?$', c_lower)

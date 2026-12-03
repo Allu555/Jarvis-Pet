@@ -564,15 +564,67 @@ TOOL_SCHEMAS: list[dict] = [
     },
     {
         "name": "set_reminder",
-        "description": "Set a reminder that will speak a message after a specified time.",
+        "description": ("Set a reminder that survives restarts and pops up on the Origin Island. "
+                        "Give 'when' in plain words ('in 20 minutes', 'tomorrow at 5pm', "
+                        "'every weekday at 9am', 'friday morning'), or 'seconds' from now."),
         "input_schema": {
             "type": "object",
             "properties": {
-                "seconds": {"type": "integer", "description": "Seconds until reminder fires."},
-                "message": {"type": "string", "description": "Message to speak when reminder fires."}
+                "message": {"type": "string", "description": "What to remind the user about."},
+                "when": {"type": "string", "description": "When, in plain words. May include 'every ...' to repeat."},
+                "seconds": {"type": "integer", "description": "Alternative to 'when': seconds from now."}
             },
-            "required": ["seconds", "message"],
+            "required": ["message"],
         },
+    },
+    {
+        "name": "list_reminders",
+        "description": "Read out the user's upcoming reminders.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "cancel_reminder",
+        "description": "Cancel a reminder, matched by words from its message.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"text": {"type": "string", "description": "Words from the reminder to cancel."}},
+            "required": ["text"],
+        },
+    },
+    {
+        "name": "run_routine",
+        "description": "Run one of the user's named routines (a list of commands), e.g. 'morning'.",
+        "input_schema": {
+            "type": "object",
+            "properties": {"name": {"type": "string", "description": "Routine name."}},
+            "required": ["name"],
+        },
+    },
+    {
+        "name": "save_routine",
+        "description": ("Create or replace a named routine: a list of short spoken commands JARVIS runs "
+                        "in order (e.g. ['open spotify', 'what's the weather']). Optional daily time 'HH:MM' "
+                        "and days ('daily', 'weekdays', 'weekends') to run it automatically."),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string"},
+                "steps": {"type": "array", "items": {"type": "string"}},
+                "at": {"type": "string", "description": "24h time like '07:30' (optional)."},
+                "days": {"type": "string", "description": "daily | weekdays | weekends (optional)."}
+            },
+            "required": ["name", "steps"],
+        },
+    },
+    {
+        "name": "list_routines",
+        "description": "List the user's routines and their steps.",
+        "input_schema": {"type": "object", "properties": {}},
+    },
+    {
+        "name": "summarize_screen",
+        "description": "Read the text in the active window (web page, document, email…) and summarize it in a few sentences.",
+        "input_schema": {"type": "object", "properties": {}},
     },
     {
         "name": "add_todo",
@@ -814,12 +866,15 @@ def dispatch_tool(
                 speak_fn,
             )
 
-        if tool_name == "set_reminder":
-            return system.set_reminder(
-                tool_input["seconds"],
-                tool_input["message"],
-                speak_fn,
-            )
+        if tool_name in ("set_reminder", "list_reminders", "cancel_reminder"):
+            return _reminder_tool(tool_name, tool_input)
+
+        if tool_name in ("run_routine", "save_routine", "list_routines"):
+            return _routine_tool(tool_name, tool_input, speak_fn, listen_fn, memory, status_fn)
+
+        if tool_name == "summarize_screen":
+            _announce("Reading your screen…")
+            return _get_vision().summarize_screen()
 
         if tool_name == "get_weather":
             loc = tool_input.get("location", "")
@@ -891,6 +946,82 @@ def dispatch_tool(
     except Exception as e:
         logger.error(f"Tool '{tool_name}' raised: {e}", exc_info=True)
         return f"Error in {tool_name}: {e}"
+
+
+# ─── Reminders & routines (persistent, see reminders.py) ──────────────────────
+
+def _reminder_tool(tool_name: str, tool_input: dict) -> str:
+    import datetime as _dt
+    from reminders import (describe_due, describe_repeat, parse_reminder,
+                           reminder_store)
+    store = reminder_store()
+    now = _dt.datetime.now()
+    if tool_name == "list_reminders":
+        items = store.upcoming(6)
+        if not items:
+            return "You have no reminders set, sir."
+        parts = []
+        for r in items:
+            due = _dt.datetime.fromtimestamp(r["due"])
+            when = describe_repeat(r.get("repeat"), due) or describe_due(due, now)
+            parts.append(f"{r['message']} {when}")
+        return f"You have {len(items)} reminder{'s' if len(items) != 1 else ''}: " + "; ".join(parts) + "."
+    if tool_name == "cancel_reminder":
+        r = store.cancel(tool_input.get("text", ""))
+        return f"Cancelled your reminder to {r['message']}." if r else "I couldn't find that reminder."
+
+    # set_reminder: from the fast intent ("request") or the LLM (message + when / seconds)
+    if tool_input.get("request"):
+        message, due, repeat = parse_reminder(tool_input["request"], now)
+    else:
+        message = str(tool_input.get("message", "")).strip()
+        due, repeat = None, None
+        if tool_input.get("when"):
+            _msg, due, repeat = parse_reminder(str(tool_input["when"]), now)
+        if due is None and tool_input.get("seconds"):
+            due = now + _dt.timedelta(seconds=max(1, int(tool_input["seconds"])))
+    message = message or "your reminder"
+    if due is None:
+        return f"When should I remind you to {message}? For example, in 20 minutes or tomorrow at 9."
+    store.add(message, due, repeat)
+    when = describe_repeat(repeat, due) or describe_due(due, now)
+    return f"Okay, I'll remind you to {message} {when}."
+
+
+def _routine_tool(tool_name, tool_input, speak_fn, listen_fn, memory, status_fn) -> str:
+    from reminders import routine_store
+    store = routine_store()
+    if tool_name == "list_routines":
+        names = store.names()
+        if not names:
+            return "You don't have any routines yet."
+        return "Your routines: " + "; ".join(
+            f"{n}: {', '.join(store.get(n)['steps'])}" for n in names) + "."
+    if tool_name == "save_routine":
+        steps = tool_input.get("steps") or []
+        if isinstance(steps, str):
+            steps = [s for s in steps.split(",")]
+        r = store.save_routine(tool_input.get("name", "my"), steps, tool_input.get("at"), tool_input.get("days"))
+        sched = f" It will run {r['days']} at {r['at']}." if r.get("at") else ""
+        return f"Saved your {tool_input.get('name', '')} routine with {len(r['steps'])} steps.{sched}"
+
+    name = str(tool_input.get("name", "")).strip()
+    routine = store.get(name)
+    if not routine:
+        names = ", ".join(store.names()) or "none yet"
+        return f"I don't have a routine called {name}. Your routines: {names}."
+    from brain.intent import try_fast_intent
+    done = 0
+    for step in routine["steps"]:
+        match = try_fast_intent(step)
+        if not match or match[0] == "run_routine":
+            logger.info(f"Routine step skipped (needs the full agent): {step!r}")
+            continue
+        result = dispatch_tool(match[0], match[1], speak_fn, listen_fn, memory, status_fn)
+        if result and not str(result).startswith(("Error", "Unknown tool")):
+            speak_fn(str(result))
+        done += 1
+    return f"That's your {name} routine done, sir." if done else f"None of the {name} routine steps could run."
 
 
 # ─── To-do list (shared JSON store with the Origin Island) ─────────────────────

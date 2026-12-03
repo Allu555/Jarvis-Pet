@@ -787,6 +787,38 @@ def describe_screen() -> str:
         return f"Active window captured (dimensions: {crop_img.width}x{crop_img.height})."
 
 
+def _ocr_active_window() -> list[str]:
+    """Text lines of the active window via Windows' built-in OCR."""
+    import winsdk.windows.media.ocr as win_ocr
+    import winsdk.windows.graphics.imaging as imaging
+    import winsdk.windows.storage.streams as streams
+
+    win_rect = get_active_window_rect()
+    crop_img, off_x, off_y = capture_screen_image(region=win_rect)
+
+    buf = io.BytesIO()
+    crop_img.save(buf, format="PNG")
+    data = buf.getvalue()
+
+    async def _run():
+        writer = streams.DataWriter()
+        writer.write_bytes(data)
+        ibuf = writer.detach_buffer()
+
+        stream = streams.InMemoryRandomAccessStream()
+        await stream.write_async(ibuf)
+        stream.seek(0)
+
+        decoder = await imaging.BitmapDecoder.create_async(stream)
+        software_bitmap = await decoder.get_software_bitmap_async()
+
+        engine = win_ocr.OcrEngine.try_create_from_user_profile_languages()
+        res = await engine.recognize_async(software_bitmap)
+        return [line.text.strip() for line in res.lines if line.text.strip()]
+
+    return asyncio.run(_run())
+
+
 def read_screen_text(target: str = "") -> str:
     """
     Read visible text on the active window aloud or format it using Windows Native OCR.
@@ -794,48 +826,78 @@ def read_screen_text(target: str = "") -> str:
     """
     ensure_desktop_attached()
     try:
-        import winsdk.windows.media.ocr as win_ocr
-        import winsdk.windows.graphics.imaging as imaging
-        import winsdk.windows.storage.streams as streams
-
-        win_rect = get_active_window_rect()
-        crop_img, off_x, off_y = capture_screen_image(region=win_rect)
-
-        buf = io.BytesIO()
-        crop_img.save(buf, format="PNG")
-        data = buf.getvalue()
-
-        async def _run():
-            writer = streams.DataWriter()
-            writer.write_bytes(data)
-            ibuf = writer.detach_buffer()
-
-            stream = streams.InMemoryRandomAccessStream()
-            await stream.write_async(ibuf)
-            stream.seek(0)
-
-            decoder = await imaging.BitmapDecoder.create_async(stream)
-            software_bitmap = await decoder.get_software_bitmap_async()
-
-            engine = win_ocr.OcrEngine.try_create_from_user_profile_languages()
-            res = await engine.recognize_async(software_bitmap)
-
-            lines = [line.text.strip() for line in res.lines if line.text.strip()]
-            if not lines:
-                return "No readable text detected in the active window, sir."
-
-            if target:
-                t_lower = target.lower()
-                matched = [l for l in lines if t_lower in l.lower() or fuzz.partial_ratio(t_lower, l.lower()) > 70]
-                if matched:
-                    return "\n".join(matched[:8])
-
-            return "\n".join(lines[:15])
-
-        return asyncio.run(_run())
+        lines = _ocr_active_window()
+        if not lines:
+            return "No readable text detected in the active window, sir."
+        if target:
+            t_lower = target.lower()
+            matched = [l for l in lines if t_lower in l.lower() or fuzz.partial_ratio(t_lower, l.lower()) > 70]
+            if matched:
+                return "\n".join(matched[:8])
+        return "\n".join(lines[:15])
     except Exception as e:
         logger.debug(f"read_screen_text error: {e}")
         return f"Unable to read text from active window: {e}"
+
+
+SUMMARY_MAX_CHARS = 6000
+
+
+def _active_window_title() -> str:
+    try:
+        import win32gui
+        return win32gui.GetWindowText(win32gui.GetForegroundWindow()) or ""
+    except Exception:
+        return ""
+
+
+def summarize_text(title: str, text: str) -> str:
+    """Ask the configured LLM (local Ollama or NVIDIA) for a short spoken summary."""
+    from config import get_llm_client_and_model
+    client, model, backend = get_llm_client_and_model(prefer_vision=False)
+    prompt = (
+        f"Window: {title or 'unknown'}\n\n"
+        f"Text read from the screen (OCR, may be messy):\n{text[:SUMMARY_MAX_CHARS]}\n\n"
+        "Summarize what this is about in 2-4 short sentences that sound natural when spoken. "
+        "Lead with the main point. Skip menus, buttons and ads. No lists, no markdown."
+    )
+    resp = client.chat.completions.create(
+        model=model,
+        max_tokens=220,
+        temperature=0.2,
+        messages=[{"role": "user", "content": prompt}],
+    )
+    msg = resp.choices[0].message
+    out = (getattr(msg, "content", "") or getattr(msg, "reasoning_content", "") or "").strip()
+    # Some local models wrap their reasoning in <think> tags
+    out = re.sub(r"<think>.*?</think>", "", out, flags=re.S).strip()
+    return out
+
+
+def summarize_screen() -> str:
+    """Summarize the readable content of the active window (page, document, email)."""
+    ensure_desktop_attached()
+    title = _active_window_title()
+    try:
+        trigger_scan_animation(label="Reading")
+    except Exception:
+        pass
+    try:
+        lines = _ocr_active_window()
+    except Exception as e:
+        logger.debug(f"summarize_screen OCR error: {e}")
+        lines = []
+    text = "\n".join(lines)
+    if len(text) < 120:
+        # Mostly pictures / video: describe it instead
+        return describe_screen()
+    try:
+        summary = summarize_text(title, text)
+        if summary:
+            return summary
+    except Exception as e:
+        logger.warning(f"summarize_screen LLM error: {e}")
+    return describe_screen()
 
 
 # ─── High-Level Action Helpers ────────────────────────────────────────────────

@@ -782,5 +782,161 @@ class IslandEventReactionTests(unittest.TestCase):
         self.assertFalse(pm._focus_quiet)
 
 
+try:
+    import keyboard  # noqa: F401  (JARVIS dependency; stubbed when absent)
+except ImportError:
+    sys.modules["keyboard"] = type(sys)("keyboard")
+
+
+class ReminderParseTests(unittest.TestCase):
+    NOW = None
+
+    def setUp(self):
+        import datetime as dt
+        self.dt = dt
+        self.now = dt.datetime(2026, 12, 3, 14, 0)          # a Thursday afternoon
+
+    def p(self, text):
+        from reminders import parse_reminder
+        return parse_reminder(text, self.now)
+
+    def test_phrases(self):
+        D = self.dt.datetime
+        cases = {
+            "to call mum tomorrow at 5pm": ("call mum", D(2026, 12, 4, 17, 0), None),
+            "to stretch in 20 minutes": ("stretch", D(2026, 12, 3, 14, 20), None),
+            "in half an hour to check the oven": ("check the oven", D(2026, 12, 3, 14, 30), None),
+            "to check the build in an hour and a half": ("check the build", D(2026, 12, 3, 15, 30), None),
+            "to call dad at 5": ("call dad", D(2026, 12, 3, 17, 0), None),          # next 5 o'clock
+            "to pay rent on monday": ("pay rent", D(2026, 12, 7, 9, 0), None),
+            "to water plants tonight": ("water plants", D(2026, 12, 3, 20, 0), None),
+            "at lunch time to eat": ("eat", D(2026, 12, 4, 12, 30), None),
+            "to sleep at 23:15": ("sleep", D(2026, 12, 3, 23, 15), None),
+            "to take pills every day at 8am": ("take pills", D(2026, 12, 4, 8, 0), "daily"),
+            "every weekday at 9 to stand up": ("stand up", D(2026, 12, 4, 9, 0), "weekdays"),
+            "every friday at 4:30 to submit timesheet": ("submit timesheet", D(2026, 12, 4, 16, 30), "weekly"),
+            "to buy milk": ("buy milk", None, None),
+        }
+        for text, want in cases.items():
+            self.assertEqual(self.p(text), want, text)
+
+    def test_next_occurrence_skips_weekends(self):
+        from reminders import next_occurrence
+        fri = self.dt.datetime(2026, 12, 4, 9, 0)
+        self.assertEqual(next_occurrence(fri, "weekdays", fri), self.dt.datetime(2026, 12, 7, 9, 0))
+        self.assertEqual(next_occurrence(fri, "daily", fri + self.dt.timedelta(days=3)),
+                         self.dt.datetime(2026, 12, 8, 9, 0))
+
+
+class ReminderStoreTests(unittest.TestCase):
+    def test_due_repeat_missed_cancel_and_persist(self):
+        import datetime as dt
+        from reminders import ReminderStore
+        now = dt.datetime(2026, 12, 3, 14, 0)
+        with tempfile.TemporaryDirectory() as d:
+            st = ReminderStore(Path(d) / "r.json")
+            st.add("pills", dt.datetime(2026, 12, 3, 8, 0), "daily")
+            st.add("call", dt.datetime(2026, 12, 3, 13, 59, 30))
+            st.add("later", dt.datetime(2026, 12, 5, 9, 0))
+            fired = st.pop_due(now)
+            self.assertEqual([(r["message"], r["late"]) for r in fired], [("pills", True), ("call", False)])
+            self.assertEqual(st.pop_due(now), [])
+            again = ReminderStore(Path(d) / "r.json")
+            self.assertEqual([(r["message"], dt.datetime.fromtimestamp(r["due"])) for r in again.upcoming()],
+                             [("pills", dt.datetime(2026, 12, 4, 8, 0)), ("later", dt.datetime(2026, 12, 5, 9, 0))])
+            self.assertEqual(again.cancel("LATER")["message"], "later")
+            self.assertIsNone(again.cancel("nothing like it"))
+
+    def test_routines_run_once_a_day_on_schedule(self):
+        import datetime as dt
+        from reminders import RoutineStore, ReminderStore, Scheduler
+        with tempfile.TemporaryDirectory() as d:
+            rs = RoutineStore(Path(d) / "ro.json")
+            self.assertIn("morning", rs.names())                    # sensible default
+            rs.save_routine("Evening routine", ["dim lights", "play lofi"], at="18:00", days="weekdays")
+            ran, fired = [], []
+            sch = Scheduler(ReminderStore(Path(d) / "r.json"), rs, fired.append, ran.append)
+            sch.tick(dt.datetime(2026, 12, 3, 17, 59))
+            sch.tick(dt.datetime(2026, 12, 3, 18, 1))
+            sch.tick(dt.datetime(2026, 12, 3, 18, 5))
+            sch.tick(dt.datetime(2026, 12, 5, 18, 1))               # Saturday: not a weekday
+            sch.tick(dt.datetime(2026, 12, 7, 20, 0))               # Monday, but 2h late: skipped
+            self.assertEqual(ran, ["evening"])
+            self.assertEqual(RoutineStore(Path(d) / "ro.json").get("evening")["steps"], ["dim lights", "play lofi"])
+
+
+class JarvisAssistantIntentTests(unittest.TestCase):
+    def test_intents_win_over_time_catch_all(self):
+        from brain.intent import try_fast_intent as f
+        self.assertEqual(f("remind me to call mum tomorrow at 5pm"),
+                         ("set_reminder", {"request": "to call mum tomorrow at 5pm"}))
+        self.assertEqual(f("remind me at lunch time to eat")[0], "set_reminder")
+        self.assertEqual(f("add update the date to my to-do list"), ("add_todo", {"text": "update the date"}))
+        self.assertEqual(f("what are my reminders"), ("list_reminders", {}))
+        self.assertEqual(f("cancel my reminder to call mum"), ("cancel_reminder", {"text": "call mum"}))
+        self.assertEqual(f("run my morning routine"), ("run_routine", {"name": "morning"}))
+        self.assertEqual(f("summarize this page"), ("summarize_screen", {}))
+        self.assertEqual(f("what time is it"), ("get_time", {}))
+
+
+class ConfirmationTests(unittest.TestCase):
+    def test_yes_no(self):
+        from safety import parse_yes_no
+        self.assertTrue(parse_yes_no("yes please"))
+        self.assertTrue(parse_yes_no("okay do it"))
+        self.assertFalse(parse_yes_no("no"))
+        self.assertFalse(parse_yes_no("yes, no wait, cancel"))   # any no wins
+        self.assertIsNone(parse_yes_no("I know"))                # 'no' inside a word
+        self.assertIsNone(parse_yes_no(""))
+
+    def test_island_reply_round_trip(self):
+        import json
+        import socket
+        import pet_bridge
+        sent = []
+        orig = pet_bridge.notify
+        pet_bridge.notify = lambda ev, text="": sent.append((ev, text))
+        try:
+            req = pet_bridge.ConfirmRequest("Delete report.docx?")
+            ev, payload = sent[0]
+            data = json.loads(payload)
+            self.assertEqual((ev, data["q"]), ("confirm", "Delete report.docx?"))
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.sendto(json.dumps({"id": "someone-else", "approved": True}).encode(), ("127.0.0.1", data["port"]))
+                s.sendto(json.dumps({"id": data["id"], "approved": True}).encode(), ("127.0.0.1", data["port"]))
+            got = [req.poll() for _ in range(4)]
+            self.assertIn(True, got)
+            self.assertEqual(got.index(True), 1)                # the stranger's reply is ignored
+            req.close(True)
+            self.assertEqual(sent[-1][0], "confirm_done")
+        finally:
+            pet_bridge.notify = orig
+
+
+class SummarizeScreenTests(unittest.TestCase):
+    def test_text_goes_to_llm_and_little_text_falls_back(self):
+        try:
+            from control import vision
+        except Exception as e:                                   # heavy optional deps
+            self.skipTest(f"vision deps unavailable: {e}")
+        calls = []
+        orig = (vision._ocr_active_window, vision.summarize_text, vision.describe_screen,
+                vision.ensure_desktop_attached, vision.trigger_scan_animation, vision._active_window_title)
+        try:
+            vision.ensure_desktop_attached = lambda: None
+            vision.trigger_scan_animation = lambda **k: None
+            vision._active_window_title = lambda: "News – Browser"
+            vision.describe_screen = lambda: "a video is playing"
+            vision.summarize_text = lambda title, text: calls.append((title, len(text))) or "It is about X."
+            vision._ocr_active_window = lambda: ["A long article line about something"] * 10
+            self.assertEqual(vision.summarize_screen(), "It is about X.")
+            self.assertEqual(calls[0][0], "News – Browser")
+            vision._ocr_active_window = lambda: ["Play", "Pause"]
+            self.assertEqual(vision.summarize_screen(), "a video is playing")
+        finally:
+            (vision._ocr_active_window, vision.summarize_text, vision.describe_screen,
+             vision.ensure_desktop_attached, vision.trigger_scan_animation, vision._active_window_title) = orig
+
+
 if __name__ == "__main__":
     unittest.main()

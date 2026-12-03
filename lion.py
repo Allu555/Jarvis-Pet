@@ -494,6 +494,14 @@ class LionWindow(QWidget):
                 self._say("Nailed the landing! 🤸", 2.5)
 
     def _on_jarvis_event(self, event: str, text: str):
+        # Island cards work even while the pet itself is paused
+        if self._island is not None:
+            if event == "confirm":
+                self._island.show_jarvis_confirm(text)
+            elif event == "confirm_done":
+                self._island.dismiss_jarvis_confirm(text)
+            elif event == "reminder":
+                self._island.show_jarvis_reminder(text)
         if self._paused:
             return
         if event == "listening":
@@ -516,6 +524,11 @@ class LionWindow(QWidget):
             self._move.hold_action("happy", duration)
             self._last_auto_talk = time.monotonic()
             self._say(shown, duration)
+        elif event == "confirm":
+            self._move.hold_action("idea", 6.0)
+        elif event == "reminder":
+            self._move.hold_action("jump", 1.5)
+            self._say(f"⏰ {text}", 6.0)
         elif event == "idle":
             if self._jarvis_busy and self._move.state in (
                     PetState.SIT, PetState.IDEA, PetState.WORK, PetState.HAPPY):

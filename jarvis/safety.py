@@ -68,30 +68,83 @@ def is_file_deletion_sensitive(path: str) -> bool:
     return ext in SENSITIVE_EXTENSIONS
 
 
-# ─── Spoken confirmation ──────────────────────────────────────────────────────
-def ask_confirmation(question: str, speak_fn, listen_fn) -> bool:
+# ─── Confirmation: voice or the island's Approve / Deny card ─────────────────
+_YES = re.compile(r"\b(yes|yeah|yep|yup|sure|ok|okay|do it|go ahead|confirm|approve)\b")
+_NO = re.compile(r"\b(no|nope|nah|don't|do not|cancel|stop|deny|abort)\b")
+
+
+def parse_yes_no(answer: str):
+    """True / False for a clear answer, None if unclear."""
+    a = (answer or "").lower().strip()
+    if not a:
+        return None
+    if _NO.search(a):
+        return False
+    if _YES.search(a):
+        return True
+    return None
+
+
+def ask_confirmation(question: str, speak_fn, listen_fn, timeout: float = 25.0) -> bool:
     """
-    Speak `question`, wait for yes/no voice response.
-    Returns True if user says yes, False otherwise.
-    
+    Ask before a risky action. The question is spoken *and* shown on the
+    Origin Island as an Approve / Deny card; whichever answer comes first
+    wins. No clear answer within ``timeout`` seconds means no.
+
     speak_fn(text)  → speaks text aloud
     listen_fn()     → returns transcribed string (short timeout)
     """
-    speak_fn(question + " Say yes or no.")
+    import time as _time
+    deadline = _time.monotonic() + timeout
+    decided = {"v": None}
+    done = threading.Event()
+
+    req = None
     try:
-        answer = listen_fn()
-        if answer:
-            answer = answer.lower().strip()
-            if any(w in answer for w in ("yes", "yeah", "yep", "sure", "ok", "okay", "do it", "confirm")):
-                log_action("CONFIRMATION_GRANTED", question)
-                return True
-            else:
-                log_action("CONFIRMATION_DENIED", question)
-                speak_fn("Alright, I've cancelled that.")
-                return False
+        try:
+            from pet_bridge import ConfirmRequest
+        except ImportError:
+            from jarvis.pet_bridge import ConfirmRequest
+        req = ConfirmRequest(question)
     except Exception:
-        pass
-    speak_fn("I didn't catch that. Cancelling to be safe.")
+        req = None
+
+    def _watch_island():
+        while not done.is_set() and _time.monotonic() < deadline:
+            v = req.poll()
+            if v is not None and not done.is_set():
+                decided["v"] = v
+                done.set()
+
+    if req is not None:
+        threading.Thread(target=_watch_island, daemon=True).start()
+        speak_fn(question + " Say yes or no, or tap Approve or Deny on the island.")
+    else:
+        speak_fn(question + " Say yes or no.")
+
+    if not done.is_set():
+        try:
+            v = parse_yes_no(listen_fn())
+        except Exception:
+            v = None
+        if v is not None and not done.is_set():
+            decided["v"] = v
+            done.set()
+
+    if req is not None:
+        done.wait(max(0.0, deadline - _time.monotonic()))
+    done.set()
+    if req is not None:
+        req.close(decided["v"])
+
+    if decided["v"] is True:
+        log_action("CONFIRMATION_GRANTED", question)
+        return True
+    if decided["v"] is False:
+        log_action("CONFIRMATION_DENIED", question)
+        speak_fn("Alright, I've cancelled that.")
+        return False
+    speak_fn("I didn't get an answer. Cancelling to be safe.")
     log_action("CONFIRMATION_TIMEOUT", question)
     return False
 
