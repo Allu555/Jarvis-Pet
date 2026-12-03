@@ -1,6 +1,8 @@
 import random
 from typing import List, Optional, TYPE_CHECKING
-from PySide6.QtCore import QObject
+from PySide6.QtCore import QObject, QTimer
+
+from interactions import InteractionDirector
 
 if TYPE_CHECKING:
     from lion import LionWindow
@@ -20,10 +22,23 @@ class PetManager(QObject):
     def __init__(self):
         super().__init__()
         self.pets: List["LionWindow"] = []
+        self.interactions_enabled = True
+        self._director = InteractionDirector(
+            schedule=lambda delay, fn: QTimer.singleShot(int(delay * 1000), fn)
+        )
+        self._meet_timer: Optional[QTimer] = None
 
     def register_pet(self, pet: "LionWindow"):
         if pet not in self.pets:
             self.pets.append(pet)
+        if self._meet_timer is None:
+            self._meet_timer = QTimer(self)
+            self._meet_timer.timeout.connect(self._check_meetings)
+            self._meet_timer.start(500)
+
+    def _check_meetings(self):
+        if self.interactions_enabled and len(self.pets) >= 2:
+            self._director.check(list(self.pets))
 
     def unregister_pet(self, pet: "LionWindow"):
         if pet in self.pets:

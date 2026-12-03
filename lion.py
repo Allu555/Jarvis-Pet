@@ -113,6 +113,8 @@ class LionWindow(QWidget):
 
         # Register in central multi-pet manager
         PetManager.instance().register_pet(self)
+        if not self.is_secondary:
+            PetManager.instance().interactions_enabled = bool(settings.get("pet_interactions", True))
 
         if self._island and self._settings.get("enable_island", True):
             self._island.show()
@@ -472,6 +474,31 @@ class LionWindow(QWidget):
                 self._move.trigger_action("idle")
             self._jarvis_busy = False
 
+    # ── Pet-to-pet interaction actor interface (see interactions.py) ─────────
+
+    def is_available_for_interaction(self) -> bool:
+        return (self.isVisible() and not self._paused and not self._jarvis_busy
+                and not self._is_dragging
+                and self._move.state in (PetState.IDLE, PetState.WALK_LEFT,
+                                         PetState.WALK_RIGHT, PetState.SIT,
+                                         PetState.BLINKING))
+
+    def interaction_position(self) -> tuple:
+        return self._move.x, self._move.y, self._pet_size
+
+    def play_interaction_step(self, action: str, text: str, hold: float):
+        if self._paused or self._is_dragging or self._move.state in (PetState.DRAG, PetState.FALL):
+            return
+        self._move.hold_action(action, hold)
+        if text:
+            self._last_auto_talk = time.monotonic()
+            self._say(text, max(2.0, hold))
+
+    def _toggle_pet_interactions(self, enabled: bool):
+        self._settings.set("pet_interactions", enabled, save_now=True)
+        PetManager.instance().interactions_enabled = enabled
+        self._say("Pets will hang out together 🤝" if enabled else "Pets will keep to themselves 🙈", 2.5)
+
     def _toggle_smart_reactions(self, enabled: bool):
         self._settings.set("smart_reactions", enabled, save_now=True)
         self._say("Smart reactions ON 🧠✨" if enabled else "Smart reactions OFF 💤", 2.5)
@@ -751,6 +778,12 @@ class LionWindow(QWidget):
         reactions_action.setChecked(bool(self._settings.get("smart_reactions", True)))
         reactions_action.toggled.connect(self._toggle_smart_reactions)
         menu.addAction(reactions_action)
+
+        meet_action = QAction("Pet Interactions 🤝 (when pets meet)", self)
+        meet_action.setCheckable(True)
+        meet_action.setChecked(PetManager.instance().interactions_enabled)
+        meet_action.toggled.connect(self._toggle_pet_interactions)
+        menu.addAction(meet_action)
 
         pause_action = QAction("Pause ⏸️", self)
         pause_action.setCheckable(True)

@@ -27,6 +27,7 @@ Designed with an ultra-lightweight architecture: **~60 MB RAM**, **< 1% idle CPU
   - `happy`, `shrug`, `sit`, `jump`, `roar`, `cry`, `blink`, and more.
 - **Interactive Controls**: Click to play, double-click for eureka reactions, and right-click for the context menu.
 - **Throw Physics**: Flick a pet and it flies, bounces off screen edges and the floor, and gets dizzy after a hard slam. Works across multiple monitors.
+- **Pets Meet Each Other**: Spawn several pets and they greet, high-five, gossip, spar or nap together when they cross paths — with special scenes for pairs like Tanjiro & Nezuko, Rengoku vs Akaza, and Spider-Man vs Venom (toggle in the right-click menu).
 - **Smart Reactions**: The pet notices low battery, charging, a maxed-out CPU, late-night sessions, and an hour without a break (toggle in the right-click menu).
 - **Always-on-Top Click-Through Overlay**: Native Windows Desktop Window Manager (`DWM`) integration with hardware composited alpha transparency.
 

@@ -199,5 +199,70 @@ class BridgeTests(unittest.TestCase):
         pet_bridge.notify("idle")
 
 
+class FakePet:
+    def __init__(self, pet_type, x, y=900, size=80, free=True):
+        self.pet_type, self.x, self.y, self.size, self.free = pet_type, x, y, size, free
+        self.log = []
+
+    def is_available_for_interaction(self):
+        return self.free
+
+    def interaction_position(self):
+        return self.x, self.y, self.size
+
+    def play_interaction_step(self, action, text, hold):
+        self.log.append((action, text))
+
+
+class DeletedPet(FakePet):
+    def play_interaction_step(self, action, text, hold):
+        raise RuntimeError("Internal C++ object already deleted.")
+
+
+class InteractionTests(unittest.TestCase):
+    def _director(self):
+        import interactions
+        self.clock = [1000.0]
+        rng = __import__("random").Random(1)
+        rng.random = lambda: 0.0          # always "meet" when allowed
+        return interactions.InteractionDirector(
+            schedule=lambda delay, fn: fn(), rng=rng, clock=lambda: self.clock[0])
+
+    def test_close_pair_plays_scene(self):
+        d = self._director()
+        a, b = FakePet("goku", 100), FakePet("pikachu", 150)
+        self.assertTrue(d.check([a, b]))
+        self.assertTrue(a.log and b.log)
+
+    def test_far_or_busy_pets_do_not_interact(self):
+        d = self._director()
+        self.assertFalse(d.check([FakePet("goku", 100), FakePet("naruto", 800)]))
+        self.assertFalse(d.check([FakePet("goku", 100), FakePet("naruto", 120, free=False)]))
+        self.assertFalse(d.check([FakePet("goku", 100, y=100), FakePet("naruto", 120, y=900)]))
+
+    def test_cooldowns(self):
+        import interactions
+        d = self._director()
+        a, b = FakePet("goku", 100), FakePet("naruto", 150)
+        self.assertTrue(d.check([a, b]))
+        self.clock[0] += 5
+        self.assertFalse(d.check([a, b]), "global cooldown")
+        self.clock[0] += interactions.GLOBAL_COOLDOWN
+        self.assertFalse(d.check([a, b]), "pair cooldown")
+        self.clock[0] += interactions.PAIR_COOLDOWN
+        self.assertTrue(d.check([a, b]))
+
+    def test_pair_scene_lines_go_to_right_character(self):
+        d = self._director()
+        nezuko, tanjiro = FakePet("nezuko", 100), FakePet("tanjiro", 150)
+        d.check([nezuko, tanjiro])           # nezuko listed first → swapped cast
+        self.assertIn("Nezuko!", tanjiro.log[0][1])
+        self.assertIn("Mmh", nezuko.log[0][1])
+
+    def test_deleted_pet_mid_scene_does_not_crash(self):
+        d = self._director()
+        self.assertTrue(d.check([DeletedPet("goku", 100), FakePet("luffy", 150)]))
+
+
 if __name__ == "__main__":
     unittest.main()
