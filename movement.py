@@ -97,6 +97,8 @@ HOP_MAX_HEIGHT  = 650.0   # px
 HOP_MAX_DIST    = 700.0   # px horizontally
 HOP_OVERSHOOT   = 60.0    # apex this far above the target ledge
 WALK_OFF_CHANCE = 0.3     # at a ledge end: chance to step off instead of turning
+CLIMB_REACH     = 160.0   # "Climb" walks over until the ledge is this close, then hops
+CLIMB_GIVE_UP   = 25.0    # seconds to reach a window before giving up
 
 
 @dataclass
@@ -119,6 +121,7 @@ class MovementController:
     _landing_event: Optional[dict] = field(default=None, init=False)
     _perch: Optional[object] = field(default=None, init=False)
     _hopping: bool = field(default=False, init=False)
+    _climb_target: Optional[tuple] = field(default=None, init=False)
     _last_pet_size: int = field(default=PET_SIZE, init=False)
     _state_until: float = field(default=0.0, init=False)
     _last_user_action: float = field(default_factory=time.monotonic, init=False)
@@ -159,6 +162,7 @@ class MovementController:
         self._is_dragging = True
         self._perch = None
         self._hopping = False
+        self._climb_target = None
         self._x = x
         self._y = y
         self._vx = 0.0
@@ -367,6 +371,10 @@ class MovementController:
                     self._transition(PetState.IDLE)
 
         else:
+            # "Climb" command: walk to the chosen window, then hop up
+            if self._climb_target is not None and self._climb_step(now, pet_size):
+                return
+
             # Autonomous roam mode
             if self._state == PetState.WALK_LEFT:
                 self._x -= self.walk_speed * delta
@@ -614,11 +622,75 @@ class MovementController:
             self._transition(PetState.WALK_RIGHT if going_left else PetState.WALK_LEFT)
         return False
 
-    def climb_now(self) -> bool:
-        """Immediately hop onto a reachable window ledge if one exists."""
+    def climb_now(self) -> str:
+        """Go and climb the nearest window: hop if it's close, else walk there first.
+
+        Returns "hop", "walk", or why it can't: "no_windows", "too_high" (every
+        window's top edge is too close to the top of the screen, e.g. maximized),
+        "busy" (being dragged / falling).
+        """
+        self._climb_target = None
         if self.surface_provider is None:
+            return "no_windows"
+        if self._is_dragging or self._state in (PetState.DRAG, PetState.FALL):
+            return "busy"
+        size = self._last_pet_size
+        cx = self._x + size / 2
+        best = None
+        for surf in self._surfaces(size):
+            if self._perch is not None and surf.hwnd == self._perch.hwnd:
+                continue
+            height = self._y - self._stand_y(surf, size)
+            if height < 40.0:
+                continue                      # already at / above that ledge
+            target_cx = min(max(cx, surf.left + size * 0.5), surf.right - size * 0.5)
+            dist = abs(target_cx - cx)
+            if best is None or dist < best[0]:
+                best = (dist, surf, target_cx, height)
+        if best is None:
+            try:
+                raw = self.surface_provider() or []
+            except Exception:
+                raw = []
+            return "too_high" if raw else "no_windows"
+        dist, surf, target_cx, height = best
+        if dist <= CLIMB_REACH or self._perch is not None:
+            self._hop_to(height, target_cx - cx)
+            return "hop"
+        self._climb_target = (surf.hwnd, time.monotonic() + CLIMB_GIVE_UP)
+        self._transition(PetState.WALK_RIGHT if target_cx > cx else PetState.WALK_LEFT)
+        self._state_until = time.monotonic() + CLIMB_GIVE_UP
+        return "walk"
+
+    def _climb_step(self, now: float, pet_size: int) -> bool:
+        """While walking to a climb target. True when this frame was handled."""
+        hwnd, give_up = self._climb_target
+        if now > give_up or self._state not in (PetState.WALK_LEFT, PetState.WALK_RIGHT):
+            self._climb_target = None
             return False
-        return self._try_hop(force=True)
+        cx = self._x + pet_size / 2
+        surf = next((sf for sf in self._surfaces(pet_size) if sf.hwnd == hwnd
+                     and self._y - self._stand_y(sf, pet_size) >= 40.0), None)
+        if surf is None:                      # window closed / moved out of reach
+            self._climb_target = None
+            return False
+        target_cx = min(max(cx, surf.left + pet_size * 0.5), surf.right - pet_size * 0.5)
+        dx = target_cx - cx
+        if abs(dx) <= CLIMB_REACH * 0.6:
+            self._climb_target = None
+            self._hop_to(self._y - self._stand_y(surf, pet_size), dx)
+            return True
+        want = PetState.WALK_RIGHT if dx > 0 else PetState.WALK_LEFT
+        if self._state != want:
+            self._state = want
+        return False
+
+    def _hop_to(self, height: float, dx: float):
+        """Ballistic jump that lands ``height`` px up and ``dx`` px across."""
+        vy = -math.sqrt(2.0 * GRAVITY * (height + HOP_OVERSHOOT))
+        t_total = (-vy / GRAVITY) + math.sqrt(2.0 * HOP_OVERSHOOT / GRAVITY)
+        self._fall_off(vx=dx / t_total, vy=vy)
+        self._hopping = True
 
     def _try_hop(self, force: bool = False) -> bool:
         """Maybe jump up onto a nearby window ledge (ballistic arc)."""
@@ -646,10 +718,7 @@ class MovementController:
         if not options:
             return False
         height, dx = random.choice(options)
-        vy = -math.sqrt(2.0 * GRAVITY * (height + HOP_OVERSHOOT))
-        t_total = (-vy / GRAVITY) + math.sqrt(2.0 * HOP_OVERSHOOT / GRAVITY)
-        self._fall_off(vx=dx / t_total, vy=vy)
-        self._hopping = True
+        self._hop_to(height, dx)
         return True
 
     @staticmethod

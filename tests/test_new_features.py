@@ -938,5 +938,55 @@ class SummarizeScreenTests(unittest.TestCase):
              vision.ensure_desktop_attached, vision.trigger_scan_animation, vision._active_window_title) = orig
 
 
+class ClimbCommandTests(unittest.TestCase):
+    def setUp(self):
+        from window_surfaces import Surface
+        self.Surface = Surface
+        self.mc = MovementController(follow_cursor=False)
+        self.mc._last_pet_size = SIZE
+        _, _, self.floor = self.mc._bounds_at(200, 300, SIZE)
+        self.top = self.floor - 250
+        self.mc.surface_provider = lambda: self.windows
+
+    def _place(self, x):
+        self.mc.set_position(x, self.floor, SIZE)
+        self.mc._transition(PetState.IDLE)
+
+    def _run(self, seconds):
+        for _ in range(int(seconds / DT)):
+            self.mc.update(DT, pet_size=SIZE)
+            if self.mc.is_perched:
+                return True
+        return False
+
+    def test_far_window_walk_there_then_climb(self):
+        self.windows = [self.Surface(1, 600, self.top, 600, 860)]
+        self._place(0)
+        self.assertEqual(self.mc.climb_now(), "walk")
+        self.assertEqual(self.mc.state, PetState.WALK_RIGHT)
+        self.assertTrue(self._run(20), "should reach the window and hop on")
+        self.assertAlmostEqual(self.mc.y, MovementController._stand_y(self.windows[0], SIZE), delta=1)
+
+    def test_close_window_hops_straight_up(self):
+        self.windows = [self.Surface(1, 50, self.top, 50, 500)]
+        self._place(200)
+        self.assertEqual(self.mc.climb_now(), "hop")
+        self.assertTrue(self._run(5))
+
+    def test_maximized_window_explains(self):
+        self.windows = [self.Surface(1, 0, 0, 0, 1500)]       # top edge at the screen top
+        self._place(200)
+        self.assertEqual(self.mc.climb_now(), "too_high")
+        self.windows = []
+        self.assertEqual(self.mc.climb_now(), "no_windows")
+
+    def test_drag_cancels_pending_climb(self):
+        self.windows = [self.Surface(1, 600, self.top, 600, 860)]
+        self._place(0)
+        self.mc.climb_now()
+        self.mc.start_drag(100, 100)
+        self.assertIsNone(self.mc._climb_target)
+
+
 if __name__ == "__main__":
     unittest.main()

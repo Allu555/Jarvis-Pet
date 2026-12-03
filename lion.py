@@ -679,10 +679,20 @@ class LionWindow(QWidget):
         """Immediately leap onto an open, non-maximized window ledge."""
         if self._move.surface_provider is None:
             self._toggle_window_perching(True)
-        if self._move.climb_now():
+        if self._paused:
+            self._toggle_pause(False)
+        result = self._move.climb_now()
+        if result == "hop":
             self._say("Up I go! 🪟🧗", 2.0)
+        elif result == "walk":
+            self._say("On my way to that window! 🧗", 2.5)
+        elif result == "too_high":
+            self._say("That window's top is too close to the top of the screen 😅\n"
+                      "Un-maximize it (Win + ↓) or drag it lower and I'll climb it!", 5.0)
+        elif result == "busy":
+            self._say("Put me down first! 😄", 2.0)
         else:
-            self._say("Open a non-maximized window below the top edge for me to climb! 🪟", 3.5)
+            self._say("No windows to climb 🪟\nOpen one that isn't maximized and try again!", 4.0)
 
     def _toggle_smart_reactions(self, enabled: bool):
         self._settings.set("smart_reactions", enabled, save_now=True)
