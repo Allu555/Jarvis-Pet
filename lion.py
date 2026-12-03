@@ -16,6 +16,8 @@ from media_card import MediaNotificationCard
 from origin_island import OriginIsland
 from activity import ActivityMonitor
 from pet_manager import PetManager
+from reactions import ReactionMonitor
+from pet_link import JarvisLink
 import startup
 
 # ── Win32 constants ───────────────────────────────────────────────────────────
@@ -95,6 +97,16 @@ class LionWindow(QWidget):
 
         self._last_music_state = False
         self._last_auto_talk = time.monotonic()
+
+        # Smart context reactions (battery, CPU, late night, breaks)
+        self._reactions = ReactionMonitor()
+
+        # JARVIS body link: the primary pet animates & speaks JARVIS's replies
+        self._jarvis_busy = False
+        self._jarvis_link = None
+        if not self.is_secondary and settings.get("jarvis_link", True):
+            self._jarvis_link = JarvisLink(self)
+            self._jarvis_link.event_received.connect(self._on_jarvis_event)
 
         self._build_window()
         self._setup_timer()
@@ -197,8 +209,25 @@ class LionWindow(QWidget):
         elif not is_music and self._last_music_state:
             self._last_music_state = False
 
+        # 2b. Throw / drop landing reactions
+        if self._move.state not in (PetState.DRAG, PetState.FALL, PetState.LAND):
+            landing = self._move.pop_landing_event()
+            if landing:
+                self._react_to_landing(landing)
+
+        # 2c. Smart context reactions (only one pet speaks for the system)
+        if (not self.is_secondary and not self._jarvis_busy
+                and self._settings.get("smart_reactions", True)
+                and self._move.state not in (PetState.DRAG, PetState.FALL, PetState.LAND)):
+            reaction = self._reactions.poll(now)
+            if reaction:
+                self._last_auto_talk = now
+                self._move.trigger_action(reaction.anim)
+                self._bubble.show_message(reaction.message, self._move.x, self._move.y,
+                                          self._pet_size, duration=reaction.duration)
+
         # 3. Periodic companion chat (every 50-70s)
-        if now - self._last_auto_talk > random.uniform(50.0, 70.0):
+        if not self._jarvis_busy and now - self._last_auto_talk > random.uniform(50.0, 70.0):
             self._last_auto_talk = now
             if self._move.state not in (PetState.DRAG, PetState.FALL, PetState.SLEEP):
                 msg = self._activity.get_context_message()
@@ -388,6 +417,64 @@ class LionWindow(QWidget):
                 else:
                     self._move.trigger_jump()
                     self._anim.set_state("jump")
+
+    # ── Physics & JARVIS reactions ────────────────────────────────────────────
+
+    def _say(self, text: str, duration: float = 3.5):
+        self._bubble.show_message(text, self._move.x, self._move.y, self._pet_size, duration=duration)
+
+    def _react_to_landing(self, ev: dict):
+        if ev.get("dizzy"):
+            self._move.trigger_action("cry")
+            self._say(random.choice([
+                "Ouch! 😵‍💫 Everything's spinning…",
+                "Hey! Not so hard! 💫",
+                "I think I saw stars… ⭐😵",
+            ]))
+        elif ev.get("thrown") and ev.get("bounces", 0) >= 1:
+            self._move.trigger_happy()
+            self._say(random.choice([
+                "Wheee! 🎢 Again! Again!",
+                "Boing boing! 🏀✨",
+                "That was fun! 😆",
+            ]), 3.0)
+        elif ev.get("thrown"):
+            self._move.trigger_happy()
+            if random.random() < 0.5:
+                self._say("Nailed the landing! 🤸", 2.5)
+
+    def _on_jarvis_event(self, event: str, text: str):
+        if self._paused:
+            return
+        if event == "listening":
+            self._jarvis_busy = True
+            self._move.hold_action("sit", 10.0)
+            self._say("👂 I'm listening…", 3.0)
+        elif event == "thinking":
+            self._jarvis_busy = True
+            self._move.hold_action("idea", 30.0)
+            self._say("Hmm, let me think… 🤔", 2.5)
+        elif event == "working":
+            self._jarvis_busy = True
+            self._move.hold_action("work", 30.0)
+            tool = text.replace("_", " ").strip() or "it"
+            self._say(f"On it! ⚙️ {tool}", 2.5)
+        elif event == "speaking":
+            self._jarvis_busy = True
+            shown = text if len(text) <= 220 else text[:217] + "…"
+            duration = max(3.0, min(14.0, 1.5 + len(shown) / 14.0))
+            self._move.hold_action("happy", duration)
+            self._last_auto_talk = time.monotonic()
+            self._say(shown, duration)
+        elif event == "idle":
+            if self._jarvis_busy and self._move.state in (
+                    PetState.SIT, PetState.IDEA, PetState.WORK, PetState.HAPPY):
+                self._move.trigger_action("idle")
+            self._jarvis_busy = False
+
+    def _toggle_smart_reactions(self, enabled: bool):
+        self._settings.set("smart_reactions", enabled, save_now=True)
+        self._say("Smart reactions ON 🧠✨" if enabled else "Smart reactions OFF 💤", 2.5)
 
     # ── Context menu ──────────────────────────────────────────────────────────
 
@@ -659,6 +746,12 @@ class LionWindow(QWidget):
         follow_action.toggled.connect(self._toggle_follow_cursor)
         menu.addAction(follow_action)
 
+        reactions_action = QAction("Smart Reactions 🧠 (battery, CPU, breaks)", self)
+        reactions_action.setCheckable(True)
+        reactions_action.setChecked(bool(self._settings.get("smart_reactions", True)))
+        reactions_action.toggled.connect(self._toggle_smart_reactions)
+        menu.addAction(reactions_action)
+
         pause_action = QAction("Pause ⏸️", self)
         pause_action.setCheckable(True)
         pause_action.setChecked(self._paused)
@@ -720,6 +813,8 @@ class LionWindow(QWidget):
         # Signal closeEvent NOT to close the island
         self._keep_island_on_close = True
         self._timer.stop()
+        if self._jarvis_link:
+            self._jarvis_link.close()
         self._bubble.hide()
         self._media_card.hide()
         PetManager.instance().unregister_pet(self)
@@ -1223,6 +1318,8 @@ class LionWindow(QWidget):
         PetManager.instance().unregister_pet(self)
         self._timer.stop()
         self._bubble.close()
+        if self._jarvis_link:
+            self._jarvis_link.close()
         self._media_card.close()
         # Only close island when this is a full app quit, not a pet-only exit
         if self._island and not getattr(self, "_keep_island_on_close", False):

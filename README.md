@@ -26,6 +26,8 @@ Designed with an ultra-lightweight architecture: **~60 MB RAM**, **< 1% idle CPU
   - `sleep` & `wake`: Resting after inactivity with animated Zzz and natural wake-up.
   - `happy`, `shrug`, `sit`, `jump`, `roar`, `cry`, `blink`, and more.
 - **Interactive Controls**: Click to play, double-click for eureka reactions, and right-click for the context menu.
+- **Throw Physics**: Flick a pet and it flies, bounces off screen edges and the floor, and gets dizzy after a hard slam. Works across multiple monitors.
+- **Smart Reactions**: The pet notices low battery, charging, a maxed-out CPU, late-night sessions, and an hour without a break (toggle in the right-click menu).
 - **Always-on-Top Click-Through Overlay**: Native Windows Desktop Window Manager (`DWM`) integration with hardware composited alpha transparency.
 
 ---
@@ -68,6 +70,7 @@ Floating interactive top-notch overlay inspired by modern mobile dynamic islands
 - **Agent Brain**: Powered by NVIDIA NIM (`nvidia/nemotron-3.5-bolt-e4b`) for low-latency tool orchestration and reasoning.
 - **Vision Grounding**: Set-of-Marks visual perception (`nvidia/nemotron-3.5-super-vl-120b-a12b`) for precise UI element localization.
 - **Direct App Control**: Native window management (`user32.dll`), full-screen window maximization, PWA launch, and intelligent Spotify search & playback.
+- **Pet as JARVIS's Body**: While JARVIS runs, the primary pet listens, thinks, works and speaks the replies in its speech bubble (local UDP bridge on port `47651`, override with `PET_BRIDGE_PORT`).
 - **Hands-Free Speech Engine**:
   - **Wake Word**: `openWakeWord` (`hey_jarvis_v0.1` ONNX) operating at < 0.5% CPU.
   - **Speech-to-Text (STT)**: `faster-whisper` (`small.en`) with custom prompt biasing.
@@ -137,6 +140,7 @@ The entire suite is engineered for zero system lag and minimal resource consumpt
 | **Expand Dynamic Island** | Hover or click top notch |
 | **Phone Link Remote** | Click Phone icon on Island shelf |
 | **Settings Dialog** | Right-click pet → Settings ⚙️ |
+| **Throw Pet** | Drag and flick, then release mid-motion |
 
 ---
 

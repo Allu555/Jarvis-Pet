@@ -1,10 +1,12 @@
 import math
 import random
 import time
+from collections import deque
 from enum import Enum, auto
 from typing import Optional
 from dataclasses import dataclass, field
 
+from PySide6.QtCore import QPoint
 from PySide6.QtWidgets import QApplication
 
 
@@ -75,6 +77,17 @@ PIXELS_PER_SECOND = 110  # walking speed (pixels / sec)
 PET_SIZE = 80
 INACTIVITY_SLEEP = 25.0  # seconds of no user interaction before pet naps
 GRAVITY = 1500.0         # gravity acceleration for realistic cute fall
+FLOOR_MARGIN = 40        # gap kept between pet and bottom of its screen
+
+# ── Throw physics tuning ──────────────────────────────────────────────────────
+THROW_MIN_SPEED   = 300.0   # px/s release speed that counts as a throw
+THROW_MAX_SPEED   = 4200.0  # clamp so a wild flick can't teleport the pet
+WALL_RESTITUTION  = 0.65    # energy kept when bouncing off a side wall
+FLOOR_RESTITUTION = 0.42    # energy kept when bouncing off the floor
+BOUNCE_MIN_VY     = 380.0   # below this impact speed the pet stops bouncing
+AIR_DRAG          = 0.35    # horizontal velocity lost per second in the air
+GROUND_FRICTION   = 0.80    # horizontal velocity kept per floor bounce
+DIZZY_IMPACT      = 1500.0  # impact speed that makes the pet dizzy
 
 
 @dataclass
@@ -87,6 +100,12 @@ class MovementController:
     _x: float = field(default=0.0, init=False)
     _y: float = field(default=0.0, init=False)
     _vy: float = field(default=0.0, init=False)
+    _vx: float = field(default=0.0, init=False)
+    _drag_samples: deque = field(default_factory=lambda: deque(maxlen=8), init=False)
+    _was_thrown: bool = field(default=False, init=False)
+    _bounces: int = field(default=0, init=False)
+    _peak_impact: float = field(default=0.0, init=False)
+    _landing_event: Optional[dict] = field(default=None, init=False)
     _state_until: float = field(default=0.0, init=False)
     _last_user_action: float = field(default_factory=time.monotonic, init=False)
     _screen_width: int = field(default=1920, init=False)
@@ -97,7 +116,7 @@ class MovementController:
     def __post_init__(self):
         self._screen_width, self._screen_height = self._get_screen_dimensions()
         self._x = float(random.randint(100, max(100, self._screen_width - 200)))
-        self._y = float(self._screen_height - PET_SIZE - 40)
+        self._y = float(self._screen_height - PET_SIZE - FLOOR_MARGIN)
         self._schedule_next(PetState.IDLE)
 
     # ── public API ────────────────────────────────────────────────────────────
@@ -115,33 +134,59 @@ class MovementController:
         return self._state
 
     def set_position(self, x: float, y: float, pet_size: int = PET_SIZE):
-        self._x = max(0.0, min(float(x), float(self._screen_width - pet_size)))
-        self._y = max(0.0, min(float(y), float(self._screen_height - pet_size)))
+        self._x, self._y = self._clamp_to_desktop(float(x), float(y), pet_size)
 
     def start_drag(self, x: float, y: float):
         self._is_dragging = True
         self._x = x
         self._y = y
+        self._vx = 0.0
         self._vy = 0.0
+        self._drag_samples.clear()
+        self._drag_samples.append((time.monotonic(), float(x), float(y)))
         self._last_user_action = time.monotonic()
         self._transition(PetState.DRAG)
 
     def drag_to(self, x: float, y: float, pet_size: int = PET_SIZE):
-        self._x = max(0.0, min(x, float(self._screen_width - pet_size)))
-        self._y = max(0.0, min(y, float(self._screen_height - pet_size)))
+        self._x, self._y = self._clamp_to_desktop(float(x), float(y), pet_size)
+        self._drag_samples.append((time.monotonic(), self._x, self._y))
         self._last_user_action = time.monotonic()
 
     def end_drag(self, pet_size: int = PET_SIZE):
         self._is_dragging = False
-        self._last_user_action = time.monotonic()
-        floor_y = float(self._screen_height - pet_size - 40)
-        # If released high up above floor, initiate physics fall!
-        if self._y < floor_y - 20:
-            self._vy = 120.0  # Initial downward velocity
+        now = time.monotonic()
+        self._last_user_action = now
+        vx, vy = self._release_velocity(now)
+        speed = math.hypot(vx, vy)
+        _, _, floor_y = self._bounds_at(self._x, self._y, pet_size)
+
+        self._bounces = 0
+        self._peak_impact = 0.0
+        if speed >= THROW_MIN_SPEED:
+            # Flicked! Launch into a ballistic arc with the hand's velocity.
+            scale = min(1.0, THROW_MAX_SPEED / speed)
+            self._vx, self._vy = vx * scale, vy * scale
+            self._was_thrown = True
+            self._transition(PetState.FALL)
+        elif self._y < floor_y - 20:
+            # Gently released up high: plain gravity drop.
+            self._vx, self._vy = 0.0, 120.0
+            self._was_thrown = False
             self._transition(PetState.FALL)
         else:
+            self._vx = self._vy = 0.0
+            self._was_thrown = False
             self._transition(PetState.LAND)
-            self._state_until = time.monotonic() + 0.35
+            self._state_until = now + 0.35
+
+    def pop_landing_event(self) -> Optional[dict]:
+        """Return (once) details of the last completed fall/throw, if any.
+
+        Keys: ``thrown`` (bool), ``impact`` (peak floor impact speed, px/s),
+        ``bounces`` (int), ``dizzy`` (bool).
+        """
+        ev, self._landing_event = self._landing_event, None
+        return ev
 
     def trigger_happy(self):
         self._last_user_action = time.monotonic()
@@ -213,6 +258,13 @@ class MovementController:
         if action_name in mapping:
             self._transition(mapping[action_name])
 
+    def hold_action(self, action_name: str, seconds: float):
+        """Play an action and keep it for ``seconds`` (e.g. while JARVIS talks)."""
+        if self._state in (PetState.DRAG, PetState.FALL):
+            return
+        self.trigger_action(action_name)
+        self._state_until = time.monotonic() + max(0.3, seconds)
+
     def pause(self):
         self._transition(PetState.IDLE)
         self._state_until = time.monotonic() + 9999.0
@@ -223,23 +275,16 @@ class MovementController:
     def update(self, delta: float, cursor_x: Optional[int] = None, cursor_y: Optional[int] = None, pet_size: int = PET_SIZE):
         now = time.monotonic()
         self._screen_width, self._screen_height = self._get_screen_dimensions()
-        floor_y = float(self._screen_height - pet_size - 40)
+        # Guard against huge steps (e.g. after the PC wakes from sleep)
+        delta = min(delta, 0.05)
 
         # 1. DRAGGING STATE
         if self._is_dragging or self._state == PetState.DRAG:
             return
 
-        # 2. FALLING STATE (Simulated gravity physics)
+        # 2. FALLING / THROWN STATE (ballistic physics with bounces)
         if self._state == PetState.FALL:
-            self._vy += GRAVITY * delta
-            self._y += self._vy * delta
-
-            # Reached floor / bottom
-            if self._y >= floor_y:
-                self._y = floor_y
-                self._vy = 0.0
-                self._transition(PetState.LAND)
-                self._state_until = now + 0.35
+            self._step_physics(delta, now, pet_size)
             return
 
         # 3. LANDING STATE
@@ -300,10 +345,24 @@ class MovementController:
             elif self._state == PetState.WALK_RIGHT:
                 self._x += self.walk_speed * delta
 
-            if self._x <= 0 and self._state == PetState.WALK_LEFT:
+            left, right, floor_y = self._bounds_at(self._x, self._y, pet_size)
+            if self._x <= left and self._state == PetState.WALK_LEFT:
                 self._transition(PetState.WALK_RIGHT)
-            elif self._x >= self._screen_width - pet_size and self._state == PetState.WALK_RIGHT:
+            elif self._x >= right and self._state == PetState.WALK_RIGHT:
                 self._transition(PetState.WALK_LEFT)
+
+            # Multi-monitor: walked off a shorter screen onto a taller one →
+            # drop down to the new floor; walked onto a shorter one → step up.
+            if self._state in (PetState.WALK_LEFT, PetState.WALK_RIGHT):
+                if self._y < floor_y - 20:
+                    self._vx = self._vy = 0.0
+                    self._was_thrown = False
+                    self._bounces = 0
+                    self._peak_impact = 0.0
+                    self._transition(PetState.FALL)
+                    return
+                if self._y > floor_y + FLOOR_MARGIN:
+                    self._y = floor_y
 
         # Check inactivity -> sleep
         if (self._state not in (PetState.SLEEP, PetState.WAKING) and
@@ -316,8 +375,67 @@ class MovementController:
             self._advance_state()
 
         # Boundaries clamp
-        self._x = max(0.0, min(self._x, float(self._screen_width - pet_size)))
-        self._y = max(0.0, min(self._y, float(self._screen_height - pet_size)))
+        self._x, self._y = self._clamp_to_desktop(self._x, self._y, pet_size)
+
+    # ── physics ───────────────────────────────────────────────────────────────
+
+    def _release_velocity(self, now: float) -> tuple[float, float]:
+        """Estimate hand velocity from the last ~90 ms of drag samples."""
+        recent = [s for s in self._drag_samples if now - s[0] <= 0.09]
+        if len(recent) < 2:
+            return 0.0, 0.0
+        t0, x0, y0 = recent[0]
+        t1, x1, y1 = recent[-1]
+        # If the mouse stopped before release, it's a drop, not a throw.
+        if now - t1 > 0.05:
+            return 0.0, 0.0
+        dt = max(t1 - t0, 1e-3)
+        return (x1 - x0) / dt, (y1 - y0) / dt
+
+    def _step_physics(self, delta: float, now: float, pet_size: int):
+        left, right, floor_y = self._bounds_at(self._x, self._y, pet_size)
+        _, top, _, _ = self._virtual_rect()
+
+        self._vy += GRAVITY * delta
+        self._vx *= max(0.0, 1.0 - AIR_DRAG * delta)
+        self._x += self._vx * delta
+        self._y += self._vy * delta
+
+        # Side walls
+        if self._x < left:
+            self._x = left
+            self._vx = abs(self._vx) * WALL_RESTITUTION
+        elif self._x > right:
+            self._x = right
+            self._vx = -abs(self._vx) * WALL_RESTITUTION
+
+        # Ceiling
+        if self._y < top:
+            self._y = float(top)
+            self._vy = abs(self._vy) * 0.4
+
+        # Re-check floor: x may have moved onto a different monitor
+        _, _, floor_y = self._bounds_at(self._x, self._y, pet_size)
+        if self._y >= floor_y:
+            self._y = floor_y
+            impact = self._vy
+            self._peak_impact = max(self._peak_impact, impact)
+            if impact > BOUNCE_MIN_VY and self._bounces < 4:
+                self._bounces += 1
+                self._vy = -impact * FLOOR_RESTITUTION
+                self._vx *= GROUND_FRICTION
+                return
+            # Come to rest
+            self._landing_event = {
+                "thrown": self._was_thrown,
+                "impact": self._peak_impact,
+                "bounces": self._bounces,
+                "dizzy": self._peak_impact >= DIZZY_IMPACT,
+            }
+            self._vx = self._vy = 0.0
+            self._was_thrown = False
+            self._transition(PetState.LAND)
+            self._state_until = now + 0.35
 
     # ── state machine ─────────────────────────────────────────────────────────
 
@@ -365,6 +483,51 @@ class MovementController:
         self._state_until = time.monotonic() + random.uniform(lo, hi)
 
     # ── helpers ───────────────────────────────────────────────────────────────
+
+    @staticmethod
+    def _virtual_rect() -> tuple[int, int, int, int]:
+        """(left, top, right, bottom) of the whole multi-monitor desktop."""
+        app = QApplication.instance()
+        if app:
+            screen = app.primaryScreen()
+            if screen:
+                g = screen.virtualGeometry()
+                return g.x(), g.y(), g.x() + g.width(), g.y() + g.height()
+        return 0, 0, 1920, 1080
+
+    @staticmethod
+    def _screen_geometry_at(cx: float, cy: float):
+        """Geometry of the screen under (cx, cy), else the nearest one by x."""
+        app = QApplication.instance()
+        if not app:
+            return None
+        screen = app.screenAt(QPoint(int(cx), int(cy)))
+        if screen is None:
+            best, best_d = None, None
+            for sc in app.screens():
+                g = sc.geometry()
+                if g.x() <= cx < g.x() + g.width():
+                    d = abs(cy - (g.y() + g.height() / 2))
+                    if best_d is None or d < best_d:
+                        best, best_d = sc, d
+            screen = best or app.primaryScreen()
+        return screen.geometry() if screen else None
+
+    def _bounds_at(self, x: float, y: float, pet_size: int) -> tuple[float, float, float]:
+        """(min_x, max_x, floor_y) for a pet whose top-left is at (x, y)."""
+        vl, _, vr, _ = self._virtual_rect()
+        g = self._screen_geometry_at(x + pet_size / 2, y + pet_size / 2)
+        if g is None:
+            floor_y = float(self._screen_height - pet_size - FLOOR_MARGIN)
+        else:
+            floor_y = float(g.y() + g.height() - pet_size - FLOOR_MARGIN)
+        return float(vl), float(vr - pet_size), floor_y
+
+    def _clamp_to_desktop(self, x: float, y: float, pet_size: int) -> tuple[float, float]:
+        vl, vt, vr, vb = self._virtual_rect()
+        x = max(float(vl), min(x, float(vr - pet_size)))
+        y = max(float(vt), min(y, float(vb - pet_size)))
+        return x, y
 
     @staticmethod
     def _get_screen_dimensions() -> tuple[int, int]:

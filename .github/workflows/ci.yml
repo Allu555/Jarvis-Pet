@@ -65,3 +65,8 @@ jobs:
               print(f"settings.json:    Valid ({len(data)} configuration keys)")
 
           print("All verification checks passed successfully!")
+
+      - name: Run Unit Tests (physics, reactions, JARVIS bridge)
+        env:
+          QT_QPA_PLATFORM: offscreen
+        run: python -m unittest discover -s tests -p "test_new_features.py" -v

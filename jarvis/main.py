@@ -53,6 +53,7 @@ from audio.listener import Listener
 from audio.speaker  import speak, stop_speaking, reset_stop
 from brain.agent    import run_agent
 from ui.overlay     import Overlay, start_tray
+from pet_bridge     import notify as pet_notify, notify_status as pet_notify_status
 
 
 # ─── Validate LLM Backend (Ollama or NVIDIA API key) ────────────────────────
@@ -72,11 +73,13 @@ _paused  = threading.Event()   # set → paused
 
 def _status(msg: str):
     overlay.set_status(msg)
+    pet_notify_status(msg)
     logger.debug(f"Status: {msg}")
 
 
 def _speak(text: str):
     _status("Speaking…")
+    pet_notify("speaking", text)
     overlay.set_response(text[:120])
     listener.pause()
     try:

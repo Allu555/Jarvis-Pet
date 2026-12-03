@@ -38,9 +38,10 @@ lyrics/
 
 # Scratch & Test directories and artifacts (keep commits clean)
 scratch/
-tests/
+tests/*
 test_*.png
 test_*.py
+!tests/test_new_features.py
 jarvis/spider_3d/current_screen.png
 jarvis/spider_3d/live_check.png
 jarvis/spider_3d/test_frame.png

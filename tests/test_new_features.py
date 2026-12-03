@@ -1,0 +1,203 @@
+"""Headless tests for throw physics, smart reactions and the JARVIS pet bridge.
+
+Run:  python -m unittest tests.test_new_features -v
+"""
+
+import os
+import sys
+import time
+import unittest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+sys.path.insert(0, os.path.join(ROOT, "jarvis"))
+
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+APP = QApplication.instance() or QApplication([])
+
+import movement  # noqa: E402
+from movement import MovementController, PetState  # noqa: E402
+import reactions  # noqa: E402
+from reactions import ReactionMonitor  # noqa: E402
+
+SIZE = 80
+DT = 1 / 60
+
+
+def simulate(mc: MovementController, seconds: float):
+    for _ in range(int(seconds / DT)):
+        mc.update(DT, pet_size=SIZE)
+        if mc.state != PetState.FALL:
+            break
+
+
+def throw(mc: MovementController, start, dx_per_frame, dy_per_frame, frames=5):
+    """Fake a fast drag ending in a release (uses real timestamps)."""
+    x, y = start
+    mc.start_drag(x, y)
+    for _ in range(frames):
+        time.sleep(0.01)
+        x += dx_per_frame
+        y += dy_per_frame
+        mc.drag_to(x, y, SIZE)
+    mc.end_drag(SIZE)
+
+
+class ThrowPhysicsTests(unittest.TestCase):
+    def setUp(self):
+        self.mc = MovementController(follow_cursor=False)
+        self.left, self.right, self.floor = self.mc._bounds_at(500, 300, SIZE)
+
+    def test_fast_flick_becomes_throw_and_lands_on_floor(self):
+        throw(self.mc, (400, 300), 25, -10)
+        self.assertEqual(self.mc.state, PetState.FALL)
+        self.assertGreater(self.mc._vx, movement.THROW_MIN_SPEED / 2)
+        simulate(self.mc, 15)
+        self.assertEqual(self.mc.state, PetState.LAND)
+        self.assertAlmostEqual(self.mc.y, self.floor, delta=1)
+        ev = self.mc.pop_landing_event()
+        self.assertTrue(ev["thrown"])
+        self.assertIsNone(self.mc.pop_landing_event(), "landing event must be one-shot")
+
+    def test_slow_release_near_floor_just_lands(self):
+        self.mc.start_drag(300, self.floor - 5)
+        time.sleep(0.12)  # hand stopped before release
+        self.mc.end_drag(SIZE)
+        self.assertEqual(self.mc.state, PetState.LAND)
+        self.assertFalse(self.mc._was_thrown)
+
+    def test_gentle_drop_from_height_falls_without_throw(self):
+        self.mc.start_drag(300, 100)
+        time.sleep(0.12)
+        self.mc.end_drag(SIZE)
+        self.assertEqual(self.mc.state, PetState.FALL)
+        simulate(self.mc, 15)
+        ev = self.mc.pop_landing_event()
+        self.assertFalse(ev["thrown"])
+
+    def test_wall_bounce_reverses_and_stays_in_bounds(self):
+        throw(self.mc, (self.right - 200, 200), 60, 0)
+        positions = []
+        for _ in range(int(10 / DT)):
+            self.mc.update(DT, pet_size=SIZE)
+            positions.append(self.mc.x)
+            if self.mc.state != PetState.FALL:
+                break
+        self.assertTrue(all(self.left <= x <= self.right for x in positions))
+        self.assertLess(positions[-1], max(positions), "should bounce back off the right wall")
+
+    def test_hard_slam_is_dizzy(self):
+        throw(self.mc, (500, 0), 0, 80)
+        simulate(self.mc, 15)
+        ev = self.mc.pop_landing_event()
+        self.assertTrue(ev["dizzy"])
+        self.assertGreaterEqual(ev["bounces"], 1)
+
+    def test_hold_action_keeps_state(self):
+        self.mc.hold_action("happy", 5.0)
+        for _ in range(60):
+            self.mc.update(DT, pet_size=SIZE)
+        self.assertEqual(self.mc.state, PetState.HAPPY)
+
+    def test_huge_delta_is_clamped(self):
+        self.mc.start_drag(300, 100)
+        time.sleep(0.12)
+        self.mc.end_drag(SIZE)
+        self.mc.update(30.0, pet_size=SIZE)   # e.g. resumed from sleep
+        self.assertGreaterEqual(self.mc.y, 100)
+        self.assertLessEqual(self.mc.y, self.floor)
+
+
+class ReactionTests(unittest.TestCase):
+    def setUp(self):
+        self._orig = (reactions.read_battery, reactions.read_cpu_times,
+                      reactions.seconds_since_last_input)
+        reactions.seconds_since_last_input = lambda: 1.0
+
+    def tearDown(self):
+        (reactions.read_battery, reactions.read_cpu_times,
+         reactions.seconds_since_last_input) = self._orig
+
+    def _monitor(self, battery):
+        reactions.read_battery = lambda: battery[0]
+        reactions.read_cpu_times = lambda: None
+        m = ReactionMonitor()
+        m._next_poll = 0.0          # tests drive their own fake clock
+        m._check_late_night = lambda now: None
+        return m
+
+    def test_battery_low_then_charging(self):
+        battery = [(18, False)]
+        m = self._monitor(battery)
+        t = 1000.0
+        r = m.poll(t)
+        self.assertIsNotNone(r)
+        self.assertIn("18%", r.message)
+        battery[0] = (15, False)
+        self.assertIsNone(m.poll(t + 100), "must not repeat the 20% warning")
+        battery[0] = (16, True)
+        r = m.poll(t + 200)
+        self.assertIn("charging", r.message.lower())
+
+    def test_rate_limited(self):
+        battery = [(9, False)]
+        m = self._monitor(battery)
+        self.assertIsNotNone(m.poll(1000.0))
+        self.assertIsNone(m.poll(1001.0), "poll interval not reached")
+
+    def test_cpu_hot_after_consecutive_polls(self):
+        m = self._monitor([None])
+        ticks = iter([(0, 0)] + [(i * 5, i * 100) for i in range(1, 10)])  # 95% busy
+        reactions.read_cpu_times = lambda: next(ticks)
+        m._prev_cpu = (0, 0)
+        out = [m.poll(1000.0 + i * 11) for i in range(4)]
+        self.assertTrue(any(r and "CPU" in r.message for r in out))
+
+    def test_break_reminder(self):
+        m = self._monitor([None])
+        m._active_since = 0.0
+        r = m.poll(reactions.BREAK_AFTER + 20)
+        self.assertIsNotNone(r)
+        self.assertEqual(r.anim, "idea")
+
+
+class BridgeTests(unittest.TestCase):
+    def test_jarvis_bridge_roundtrip(self):
+        import pet_bridge
+        from pet_link import JarvisLink
+
+        port = 47000 + os.getpid() % 1000
+        pet_bridge.PET_BRIDGE_PORT = port
+        import pet_link
+        pet_link.PET_BRIDGE_PORT = port
+        link = JarvisLink()
+        self.assertTrue(link.ok)
+        got = []
+        link.event_received.connect(lambda e, t: got.append((e, t)))
+
+        pet_bridge.notify_status("Thinking…")
+        pet_bridge.notify_status("Executing: open_application")
+        pet_bridge.notify("speaking", "Hello, sir.")
+        pet_bridge.notify_status("Idle")
+        deadline = time.time() + 2
+        while len(got) < 4 and time.time() < deadline:
+            APP.processEvents()
+            time.sleep(0.01)
+        link.close()
+        self.assertEqual(got, [
+            ("thinking", ""),
+            ("working", "open_application"),
+            ("speaking", "Hello, sir."),
+            ("idle", ""),
+        ])
+
+    def test_notify_without_listener_never_raises(self):
+        import pet_bridge
+        pet_bridge.PET_BRIDGE_PORT = 1  # nothing there
+        pet_bridge.notify("idle")
+
+
+if __name__ == "__main__":
+    unittest.main()
