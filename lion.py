@@ -1098,6 +1098,13 @@ class LionWindow(QWidget):
         if live_mgr is not None:
             live_mgr.populate_menu(menu.addMenu("Live Wallpaper 🎬"))
         try:
+            import desktop_sections
+            ds = desktop_sections.manager()
+        except Exception:
+            ds = None
+        if ds is not None:
+            ds.populate_menu(menu.addMenu("Desktop Sections 🗂️"))
+        try:
             import game_mode
             gm = game_mode.manager()
         except Exception:

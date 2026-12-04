@@ -140,6 +140,13 @@ class PetTray(QSystemTrayIcon):
         if lw is not None:
             lw.populate_menu(m.addMenu("Live Wallpaper 🎬"))
         try:
+            import desktop_sections
+            ds = desktop_sections.manager()
+        except Exception:
+            ds = None
+        if ds is not None:
+            ds.populate_menu(m.addMenu("Desktop Sections 🗂️"))
+        try:
             import game_mode
             gm = game_mode.manager()
         except Exception:

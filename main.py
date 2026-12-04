@@ -111,6 +111,8 @@ def main():
         game_mode.install(settings, island=island)   # get out of the way of full-screen games
         import clipboard_dropdown
         clipboard_dropdown.install()                  # Win+Alt+V clipboard history
+        import desktop_sections
+        desktop_sections.install()                    # desktop files sorted into boxes
         sys.exit(app.exec())
 
     startup.sync_startup(settings.start_with_windows)
@@ -161,6 +163,10 @@ def main():
     # Clipboard history that drops down from the Island (Win+Alt+V)
     import clipboard_dropdown
     clipboard_dropdown.install()
+
+    # Desktop files sorted into section boxes (Apps, Documents, Pictures…)
+    import desktop_sections
+    desktop_sections.install()
 
     def _trim_working_set():
         gc.collect()

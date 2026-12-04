@@ -149,6 +149,31 @@ Videos, GIFs or animated scenes play **behind your desktop icons**. Open it from
 
 ---
 
+### 🗂️ 6. Desktop Sections
+Sort a messy desktop into tidy boxes, like folders on an Android home screen. Turn it on from **Desktop Sections 🗂️ → Organize Desktop into Sections** in the tray or the pet menu.
+
+- **Automatic**: files and shortcuts are sorted into **Apps**, **Folders**, **Documents**, **Pictures**, **Videos**, **Music**, **Archives** and **Other**.
+  - Recycle Bin and This PC sit at the start of Apps.
+  - Pictures show thumbnails.
+- **Your own way**: drag a file into another section and it stays there.
+  - Dropping it between two files puts it in that spot.
+  - **New Section** makes your own box, which you can rename or delete. A deleted section's files go back to their automatic place.
+- **Boxes**:
+  - Drag the title to move a box; drag the corner to resize it.
+  - Double-click the title to roll it up (hover to peek inside).
+  - Scroll when it's full.
+  - **Arrange Sections** tidies them all.
+- **Works like the desktop**:
+  - Double-click opens a file.
+  - Drag files out to Explorer, an app or the Recycle Bin, or drop files from Explorer onto a box to put them on the desktop there.
+  - Right-click a file: Open, Open File Location, Move to Section, Rename (F2), Delete (Del, to the Recycle Bin), Properties.
+  - Right-click a title: rename, sort (name, type, date, size, your order), new folder, new section.
+- Windows' own icons are hidden while sections are on. Your files never move, and the icons come back when you turn sections off or quit PixelPet.
+- The boxes stay behind your windows and come up with **Show Desktop (Win+D)**.
+- Settings live in `%APPDATA%\PixelPet\desktop_sections.json`.
+
+---
+
 ## 📊 System Telemetry & Model Architecture
 
 The entire suite is engineered for zero system lag and minimal resource consumption:
