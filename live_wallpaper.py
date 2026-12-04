@@ -4,7 +4,7 @@ the desktop icons.
 
   • Videos and GIFs (mp4, webm, mkv, mov, avi, wmv, m4v, gif) play through Qt
     Multimedia (hardware decoding where available). Frames are converted on
-    the decoder thread, so the pets and the Island stay smooth.
+    a worker thread, so the pets and the Island stay smooth.
   • Six built-in animated scenes (aurora, nebula, synthwave, bokeh, starfield,
     ocean) are GPU shaders drawn at reduced size and scaled up, so they need
     no files and little CPU.
@@ -615,7 +615,13 @@ class _Canvas(QWidget):
 
 
 class _VideoFeed(QObject):
-    """Qt Multimedia player whose frames are turned into images on the decoder thread."""
+    """Qt Multimedia player whose frames are turned into images on a worker thread.
+
+    No Python ever runs on Qt's decoder thread. If it did, it would need the GIL
+    while the main thread, holding the GIL inside player.pause() / stop() /
+    setSource(), waits for the decoder thread: a deadlock that froze the whole
+    app ("not responding") the moment a wallpaper was paused or changed.
+    """
 
     frame_ready = Signal()
 
@@ -632,42 +638,63 @@ class _VideoFeed(QObject):
             self.audio = QAudioOutput(self)
             self.player.setAudioOutput(self.audio)
         self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._pending = None                 # frame waiting for the worker
         self._latest: Optional[QImage] = None
         self._busy = False
+        self._alive = True
         self._target = (1920, 1080)
-        self._min_gap = 1.0 / 30
+        self._min_gap = 1.0 / 24
         self._next_due = 0.0
         self.hold = False
-        self.sink.videoFrameChanged.connect(self._on_frame, Qt.ConnectionType.DirectConnection)
+        # queued: the slot runs on the main thread, never on the decoder thread
+        self.sink.videoFrameChanged.connect(self._on_frame, Qt.ConnectionType.QueuedConnection)
         self.frame_ready.connect(self._deliver, Qt.ConnectionType.QueuedConnection)
+        threading.Thread(target=self._worker, name="live-wallpaper-frames", daemon=True).start()
 
     def _on_frame(self, frame):
-        # Runs on the decoder thread. Skip a frame while the last one is still waiting.
+        # Main thread. Skip frames while the worker is busy or the cap isn't due yet.
         now = time.perf_counter()
-        if self._busy or not frame.isValid() or now < self._next_due:
+        if self._busy or not self._alive or not frame.isValid() or now < self._next_due:
             return
-        self._busy = True
         # evenly spaced frames at the cap (a 30 fps video capped at 24 keeps 24, not 15)
         self._next_due = max(self._next_due + self._min_gap, now - self._min_gap)
-        try:
-            img = frame.toImage()
-            if img.format() not in (QImage.Format.Format_RGB32, QImage.Format.Format_ARGB32_Premultiplied):
-                img = img.convertToFormat(QImage.Format.Format_RGB32)   # plain copy when painting
-            tw, th = self._target
-            if img.width() > tw * 1.4 and img.height() > th * 1.4:   # e.g. 4K on a 1080p screen
-                img = img.scaled(QSize(tw, th), Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                                 Qt.TransformationMode.SmoothTransformation)
+        self._busy = True
+        with self._lock:
+            self._pending = frame
+        self._wake.set()
+
+    def _worker(self):
+        while True:
+            self._wake.wait()
+            self._wake.clear()
+            if not self._alive:
+                return
+            with self._lock:
+                frame, self._pending = self._pending, None
+            if frame is None:
+                continue
+            try:
+                img = frame.toImage()
+                if img.format() not in (QImage.Format.Format_RGB32, QImage.Format.Format_ARGB32_Premultiplied):
+                    img = img.convertToFormat(QImage.Format.Format_RGB32)   # plain copy when painting
+                tw, th = self._target
+                if img.width() > tw * 1.4 and img.height() > th * 1.4:   # e.g. 4K on a 1080p screen
+                    img = img.scaled(QSize(tw, th), Qt.AspectRatioMode.KeepAspectRatioByExpanding,
+                                     Qt.TransformationMode.SmoothTransformation)
+            except Exception:
+                img = None
+            del frame
             with self._lock:
                 self._latest = img
-            self.frame_ready.emit()
-        except Exception:
-            self._busy = False
+            if self._alive:
+                self.frame_ready.emit()
 
     def _deliver(self):
         with self._lock:
             img, self._latest = self._latest, None
         self._busy = False
-        if img is not None:
+        if img is not None and self._alive:
             self._target = self.canvas.physical_size()
             self.canvas.set_image(img)
             if self.hold:        # big video still being copied: show one still frame
@@ -679,6 +706,8 @@ class _VideoFeed(QObject):
             self.player.play()
 
     def stop(self):
+        self._alive = False
+        self._wake.set()                     # let the worker thread finish
         try:
             self.sink.videoFrameChanged.disconnect(self._on_frame)
         except (RuntimeError, TypeError):
@@ -728,8 +757,7 @@ class _Surface:
     def apply_options(self, cfg: dict):
         self.canvas.fit = cfg["fit"] if self.kind == "video" else "fill"
         if self.kind == "video":
-            fps = int(cfg["fps"])
-            self.video._min_gap = 1.0 / (fps if fps < 24 else 60 if fps >= 60 else 30)
+            self.video._min_gap = 1.0 / max(1, int(cfg["fps"]))
             self.video.player.setPlaybackRate(float(cfg["speed"]))
             if self.video.audio is not None:
                 self.video.audio.setMuted(bool(cfg["muted"]))

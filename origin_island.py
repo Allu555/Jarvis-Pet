@@ -1152,6 +1152,11 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
     smart clipboard manager with one-click URL opening & web searching, and fluid shape-morphing physics.
     """
 
+    # Background threads (media / weather services) hand work to the GUI thread
+    # through this signal. Touching Qt timers from another thread silently stops
+    # them, and QTimer.singleShot from a thread without an event loop never fires.
+    _main_thread_call = Signal(object)
+
     # Island States
     STATE_COMPACT = "compact"
     STATE_ASSISTANT = "assistant"
@@ -1189,6 +1194,7 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
     def __init__(self, settings=None, parent=None):
         super().__init__(parent)
         self._settings = settings
+        self._main_thread_call.connect(lambda fn: fn(), Qt.ConnectionType.QueuedConnection)
 
         # Window styling: Frameless, transparent background, top-level overlay
         self.setWindowFlags(
@@ -2239,11 +2245,11 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
         self.switch_state(mapping.get(state_id, self.STATE_COMPACT))
 
     def _on_media_listener_callback(self, info: MediaInfo):
-        self._wake_timer()
-        QTimer.singleShot(0, lambda: self._on_media_updated(info))
+        # Called on the media service's worker thread.
+        self._run_on_main(lambda: (self._wake_timer(), self._on_media_updated(info)))
 
     def _on_weather_listener_callback(self, info: WeatherInfo):
-        QTimer.singleShot(0, lambda: self._on_weather_updated(info))
+        self._run_on_main(lambda: self._on_weather_updated(info))
 
     def _on_weather_updated(self, info: WeatherInfo):
         self._last_weather_info = info
@@ -2252,6 +2258,9 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
 
 
     def _on_lyrics_loaded(self, key: str, lines: list, user_offset: float = 0.0):
+        if threading.current_thread() is not threading.main_thread():   # lyrics worker thread
+            self._main_thread_call.emit(lambda: self._on_lyrics_loaded(key, lines, user_offset))
+            return
         try:
             if key == self._lyrics_cache_key or not self._lyrics_lines:
                 self._lyrics_lines = lines
@@ -3191,7 +3200,19 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
 
 
 
+    def _run_on_main(self, fn):
+        """Runs fn now on the GUI thread, or queues it there from any other thread."""
+        if threading.current_thread() is threading.main_thread():
+            fn()
+        else:
+            self._main_thread_call.emit(fn)
+
     def _wake_timer(self):
+        if threading.current_thread() is not threading.main_thread():
+            # The render timer belongs to the GUI thread; changing it from a worker
+            # thread left it stopped, so the Island froze until the mouse moved over it.
+            self._main_thread_call.emit(self._wake_timer)
+            return
         try:
             if hasattr(self, "_timer") and self._timer is not None:
                 if self._timer.interval() != 16:
@@ -3911,6 +3932,9 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
 
 
     def _on_bluetooth_updated(self, info: BluetoothInfo):
+        if threading.current_thread() is not threading.main_thread():   # bluetooth worker thread
+            self._main_thread_call.emit(lambda: self._on_bluetooth_updated(info))
+            return
         self._last_bluetooth_info = info
         self.update()
 

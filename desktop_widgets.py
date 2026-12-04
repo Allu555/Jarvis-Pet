@@ -63,6 +63,9 @@ SIZES: Dict[str, Tuple[str, float]] = {"small": ("Small", 0.8), "medium": ("Medi
 IDLE_CHOICES = (0, 2, 5, 10, 15, 30)
 
 DEFAULT_CONFIG = {
+    # Master switch: no widget appears until the user turns widgets on from the
+    # menu. The per-widget "enabled" flags below only pick which ones show then.
+    "show": False,
     "use_24h": False,
     "accent": "#8b7bff",
     "size": "medium",
@@ -1787,8 +1790,8 @@ class DesktopWidgetManager(QObject):
         self._weather_timer.start(60000)
 
         self.media.changed.connect(self._sync_music_visibility)
-        self.set_enabled("clock", self.cfg["clock"]["enabled"], save=False)
-        self.set_enabled("music", self.cfg["music"]["enabled"], save=False)
+        self._realize("clock")
+        self._realize("music")
         try:
             import more_widgets
             self._extra_classes = more_widgets.WIDGET_CLASSES
@@ -1798,8 +1801,7 @@ class DesktopWidgetManager(QObject):
             print(f"[desktop_widgets] more widgets unavailable: {e}")
             self._extra_classes, self._extra_titles, self._themes = {}, {}, {}
         for key in self._extra_classes:
-            if self.cfg[key].get("enabled"):
-                self.set_extra(key, True, save=False)
+            self._realize(key)
         self.lock_screen = LockScreenArt(self)
 
     @property
@@ -1820,30 +1822,59 @@ class DesktopWidgetManager(QObject):
             pass
 
     # widgets
-    def set_enabled(self, key: str, on: bool, save: bool = True):
-        self.cfg[key]["enabled"] = bool(on)
-        w = getattr(self, key)
-        if on:
-            if w is None:
-                w = ClockWidget(self) if key == "clock" else NowPlayingWidget(self)
-                setattr(self, key, w)
-                w.place()
+    def _realize(self, key: str):
+        """Creates or removes one widget so it matches the settings: shown only when
+        widgets are switched on *and* this widget is picked."""
+        want = bool(self.cfg.get("show")) and bool(self.cfg[key].get("enabled"))
+        if key in ("clock", "music"):
+            w = getattr(self, key)
+            if want:
+                if w is None:
+                    w = ClockWidget(self) if key == "clock" else NowPlayingWidget(self)
+                    setattr(self, key, w)
+                    w.place()
+                    if key == "music":
+                        self.media.acquire()          # keep polling even while auto-hidden
+                w.show()
                 if key == "music":
-                    self.media.acquire()          # keep polling even while auto-hidden
-            w.show()
-            if key == "music":
-                self._sync_music_visibility()
-        elif w is not None:
-            w.hide()
-            w.deleteLater()
-            setattr(self, key, None)
-            if key == "music":
-                self.media.release()
+                    self._sync_music_visibility()
+            elif w is not None:
+                w.hide()
+                w.deleteLater()
+                setattr(self, key, None)
+                if key == "music":
+                    self.media.release()
+        elif key in getattr(self, "_extra_classes", {}):
+            w = self.extras.get(key)
+            if want and w is None:
+                w = self._extra_classes[key](self, key)
+                self.extras[key] = w
+                w.place()
+                w.show()
+            elif not want and w is not None:
+                w.hide()
+                w.deleteLater()
+                del self.extras[key]
         any_on = bool(self.clock is not None or self.music is not None or getattr(self, "extras", None))
         if any_on and not self._desk_timer.isActive():
             self._desk_timer.start(1200)
         elif not any_on:
             self._desk_timer.stop()
+
+    def set_show(self, on: bool, save: bool = True):
+        """Master switch for every desktop widget (remembered)."""
+        self.cfg["show"] = bool(on)
+        for key in ("clock", "music", *getattr(self, "_extra_classes", {})):
+            self._realize(key)
+        if save:
+            self.save()
+
+    def set_enabled(self, key: str, on: bool, save: bool = True):
+        self.cfg[key]["enabled"] = bool(on)
+        if on and not self.cfg.get("show"):
+            self.set_show(True, save=False)       # picking a widget means "show widgets"
+        else:
+            self._realize(key)
         if save:
             self.save()
 
@@ -1851,23 +1882,7 @@ class DesktopWidgetManager(QObject):
         return [w for w in (self.clock, self.music, *self.extras.values()) if w is not None]
 
     def set_extra(self, key: str, on: bool, save: bool = True):
-        self.cfg[key]["enabled"] = bool(on)
-        w = self.extras.get(key)
-        if on and w is None:
-            w = self._extra_classes[key](self, key)
-            self.extras[key] = w
-            w.place()
-            w.show()
-        elif not on and w is not None:
-            w.hide()
-            w.deleteLater()
-            del self.extras[key]
-        if self.all_widgets() and not self._desk_timer.isActive():
-            self._desk_timer.start(1200)
-        elif not self.all_widgets():
-            self._desk_timer.stop()
-        if save:
-            self.save()
+        self.set_enabled(key, on, save)
 
     def set_theme(self, theme: str):
         self.cfg["theme"] = theme
@@ -1984,8 +1999,13 @@ class DesktopWidgetManager(QObject):
                 grp.addAction(a)
                 sub.addAction(a)
 
-        check(menu, "Clock Widget", self.clock is not None, lambda on: self.set_enabled("clock", on))
-        check(menu, "Now Playing Widget", self.music is not None, lambda on: self.set_enabled("music", on))
+        check(menu, "Show Desktop Widgets", self.cfg.get("show"), self.set_show)
+        menu.addSeparator()
+        shown = bool(self.cfg.get("show"))
+        check(menu, "Clock Widget", shown and self.cfg["clock"].get("enabled"),
+              lambda on: self.set_enabled("clock", on))
+        check(menu, "Now Playing Widget", shown and self.cfg["music"].get("enabled"),
+              lambda on: self.set_enabled("music", on))
 
         clock_menu = menu.addMenu("Clock Options")
         grp = QActionGroup(clock_menu)
@@ -2006,7 +2026,8 @@ class DesktopWidgetManager(QObject):
         if self._extra_classes:
             more = menu.addMenu("More Widgets")
             for key, (title, _default) in self._extra_titles.items():
-                check(more, title, key in self.extras, lambda on, k=key: self.set_extra(k, on))
+                check(more, title, shown and self.cfg[key].get("enabled"),
+                      lambda on, k=key: self.set_extra(k, on))
             radio("Widget Theme", list(self._themes.items()), self.cfg.get("theme", "macos"), self.set_theme)
         radio("Widget Size", [(k, v[0]) for k, v in SIZES.items()], self.cfg["size"], self.set_size)
         check(menu, "Hide Music Widget When Nothing Plays", self.cfg["music"].get("auto_hide"), self.set_auto_hide)
