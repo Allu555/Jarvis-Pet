@@ -160,6 +160,10 @@ def main():
     import game_mode
     game_mode.install(settings)
 
+    # Ad blocker switch (tray menu): hosts-file block list, asks for admin once per change
+    import ad_blocker
+    ad_blocker.install()
+
     # Clipboard history that drops down from the Island (Win+Alt+V)
     import clipboard_dropdown
     clipboard_dropdown.install()

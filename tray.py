@@ -154,6 +154,14 @@ class PetTray(QSystemTrayIcon):
         if gm is not None:
             gm.populate_menu(m.addMenu("Game Mode 🎮"))
         try:
+            import ad_blocker
+            ab = ad_blocker.manager()
+        except Exception:
+            ab = None
+        if ab is not None:
+            ab.attach_island(self._island(), self)
+            ab.populate_menu(m.addMenu("Ad Blocker 🛡️"))
+        try:
             import clipboard_dropdown
             if clipboard_dropdown.panel() is not None:
                 key = clipboard_dropdown.hotkey_label()

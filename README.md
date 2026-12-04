@@ -147,6 +147,9 @@ Videos, GIFs or animated scenes play **behind your desktop icons**. Open it from
   - Browsers and video players don't count as games.
   - Turn it off, or force it on, from **Game Mode 🎮** in the tray or the pet menu.
 
+- **Ad Blocker 🛡️**: a switch in the tray menu (**Ad Blocker 🛡️ → Block Ads and Trackers**) that blocks about 230 well-known ad and tracker servers for the whole PC, in every browser and app.
+  - It adds a marked block to the Windows hosts file, so Windows asks for admin permission once each time you switch it on or off. A backup is saved as `hosts.pixelpet.bak` before the first change, and switching off removes only PixelPet's block.
+  - It blocks servers by exact name, so it stops many ads but not all of them. **YouTube video ads and ads served from a site's own address are not blocked.** Restart your browser after switching. **Update Block List…** in the same menu downloads the newest public list of ad servers (about 3,500 more names; filtered first so it won't block YouTube, Microsoft or the sites PixelPet itself uses) and applies it if the blocker is on.
 ---
 
 ### 🗂️ 6. Desktop Sections
@@ -248,7 +251,7 @@ The entire suite is engineered for zero system lag and minimal resource consumpt
 | **Settings Dialog** | Right-click pet → Settings ⚙️ |
 | **Throw Pet** | Drag and flick, then release mid-motion |
 | **Find My Pets** | Click the PixelPet tray icon. It brings every pet to the front and rescues any stranded on an unplugged monitor. |
-| **Tray Menu** | Right-click the tray icon: Pause all pets, Spawn a pet, Show Island, Focus 25 min, Pomodoro, Notifications, Game Mode, Clipboard History, Settings, Quit |
+| **Tray Menu** | Right-click the tray icon: Pause all pets, Spawn a pet, Show Island, Focus 25 min, Pomodoro, Notifications, Game Mode, Ad Blocker, Clipboard History, Settings, Quit |
 | **Clipboard History** | Win+Alt+V anywhere |
 
 ---
