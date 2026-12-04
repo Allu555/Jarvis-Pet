@@ -18,6 +18,7 @@ _ROOT = Path(os.environ.get("APPDATA", str(Path.home()))) / "PixelPet"
 CONFIG_PATH = _ROOT / "live_wallpaper.json"
 LIBRARY_DIR = _ROOT / "live_wallpapers"
 SNAPSHOT_DIR = _ROOT / "wallpapers"
+CACHE_DIR = _ROOT / "live_cache"      # screen-sized copies of big videos
 
 VIDEO_EXTS = (".mp4", ".webm", ".mkv", ".mov", ".avi", ".wmv", ".m4v", ".gif")
 
@@ -51,6 +52,7 @@ DEFAULTS = {
     "fps": 24,                # frames per second for scenes and videos
     "pause_covered": True,    # pause while a maximized / full-screen window hides it
     "pause_battery": True,    # pause while the laptop runs on battery
+    "optimize": True,         # play a screen-sized 30 fps copy of 4K / 60 fps videos
     "paused": False,          # paused by hand
     "next_seq": 0,            # bumped by request("next"); the app skips once per bump
 }

@@ -12,6 +12,10 @@ the desktop icons.
     desktop (per monitor) and, if you like, while the laptop runs on battery.
   • The other videos in the same folder form a playlist: Next, shuffle, and
     change every N minutes.
+  • Big videos (4K, 60 fps, very high bitrate) stutter because every frame
+    must be converted and shrunk. The first time one is chosen, ffmpeg makes
+    a copy sized to the screen at 30 fps in the background (original file
+    untouched); the copy plays from then on.
   • One wallpaper per monitor (or only the primary one), with fill / fit /
     stretch, speed, sound and volume.
   • "Use Current Frame as Wallpaper" saves the frame on screen as the normal
@@ -37,7 +41,11 @@ from __future__ import annotations
 import ctypes
 import ctypes.wintypes as wt
 import os
+import hashlib
+import json
 import random
+import shutil
+import subprocess
 import threading
 import time
 from array import array
@@ -598,6 +606,7 @@ class _VideoFeed(QObject):
         self._target = (1920, 1080)
         self._min_gap = 1.0 / 30
         self._next_due = 0.0
+        self.hold = False
         self.sink.videoFrameChanged.connect(self._on_frame, Qt.ConnectionType.DirectConnection)
         self.frame_ready.connect(self._deliver, Qt.ConnectionType.QueuedConnection)
 
@@ -611,6 +620,8 @@ class _VideoFeed(QObject):
         self._next_due = max(self._next_due + self._min_gap, now - self._min_gap)
         try:
             img = frame.toImage()
+            if img.format() not in (QImage.Format.Format_RGB32, QImage.Format.Format_ARGB32_Premultiplied):
+                img = img.convertToFormat(QImage.Format.Format_RGB32)   # plain copy when painting
             tw, th = self._target
             if img.width() > tw * 1.4 and img.height() > th * 1.4:   # e.g. 4K on a 1080p screen
                 img = img.scaled(QSize(tw, th), Qt.AspectRatioMode.KeepAspectRatioByExpanding,
@@ -628,6 +639,8 @@ class _VideoFeed(QObject):
         if img is not None:
             self._target = self.canvas.physical_size()
             self.canvas.set_image(img)
+            if self.hold:        # big video still being copied: show one still frame
+                self.player.pause()
 
     def load(self, path: str, play: bool):
         self.player.setSource(QUrl.fromLocalFile(path))
@@ -694,9 +707,10 @@ class _Surface:
             self._timer.setInterval(max(8, int(1000 / max(1, cfg["fps"]))))
         self.canvas.update()
 
-    def start(self, path: str = ""):
+    def start(self, path: str = "", hold: bool = False):
         if self.kind == "video":
-            self.video.load(path, play=not self.paused)
+            self.video.hold = hold
+            self.video.load(path, play=not self.paused or hold)
         else:
             self._last = time.perf_counter()
             self._frame()
@@ -710,7 +724,7 @@ class _Surface:
         if self.kind == "video":
             if paused:
                 self.video.player.pause()
-            else:
+            elif not self.video.hold:
                 self.video.player.play()
         elif paused:
             self._timer.stop()
@@ -740,6 +754,124 @@ class _Surface:
             pass
 
 
+# ── Smooth copies of big videos ──────────────────────────────────────────────
+
+_NO_WINDOW, _BELOW_NORMAL = 0x08000000, 0x00004000
+
+
+def _probe(path: str) -> Optional[dict]:
+    """width, height, fps and bitrate of the first video stream (needs ffprobe)."""
+    exe = shutil.which("ffprobe")
+    if not exe:
+        return None
+    try:
+        out = subprocess.run(
+            [exe, "-v", "error", "-select_streams", "v:0", "-show_entries",
+             "stream=width,height,avg_frame_rate,r_frame_rate,bit_rate:format=bit_rate",
+             "-of", "json", path],
+            capture_output=True, text=True, timeout=20, creationflags=_NO_WINDOW)
+        data = json.loads(out.stdout or "{}")
+        st = (data.get("streams") or [{}])[0]
+
+        def rate(txt):
+            try:
+                n, d = str(txt).split("/")
+                return float(n) / float(d) if float(d) else 0.0
+            except ValueError:
+                return 0.0
+        return {"w": int(st.get("width") or 0), "h": int(st.get("height") or 0),
+                "fps": rate(st.get("avg_frame_rate")) or rate(st.get("r_frame_rate")),
+                "bitrate": int(st.get("bit_rate") or (data.get("format") or {}).get("bit_rate") or 0)}
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
+
+
+def _needs_copy(info: dict, target: Tuple[int, int], fps: int) -> bool:
+    tw, th = target
+    return (info["w"] * info["h"] > tw * th * 1.3      # e.g. 4K on a 1080p screen
+            or info["fps"] > fps + 1                    # 60 fps when 30 is enough
+            or info["bitrate"] > 25_000_000)
+
+
+def _cache_path(src: str, target: Tuple[int, int], fps: int) -> Path:
+    st = os.stat(src)
+    key = f"{os.path.abspath(src).lower()}|{st.st_size}|{int(st.st_mtime)}|{target[0]}x{target[1]}|{fps}"
+    name = f"{Path(src).stem[:40]}_{hashlib.sha1(key.encode()).hexdigest()[:10]}.mp4"
+    return store.CACHE_DIR / name
+
+
+def _trim_cache(keep: int = 10):
+    try:
+        files = sorted(store.CACHE_DIR.glob("*.mp4"), key=lambda p: p.stat().st_mtime, reverse=True)
+        for old in files[keep:]:
+            old.unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+class _VideoOptimizer(QObject):
+    """Makes screen-sized 30 fps copies in a background thread, one at a time."""
+
+    finished = Signal(str, str)          # source, copy ("" if it failed or wasn't needed)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.busy_with = ""
+        self._proc: Optional[subprocess.Popen] = None
+
+    def start(self, src: str, target: Tuple[int, int], fps: int):
+        if self.busy_with == src:
+            return
+        self.cancel()
+        self.busy_with = src
+        threading.Thread(target=self._run, args=(src, target, fps), daemon=True).start()
+
+    def cancel(self):
+        proc, self._proc = self._proc, None
+        if proc is not None and proc.poll() is None:
+            proc.kill()
+        self.busy_with = ""
+
+    def _run(self, src: str, target: Tuple[int, int], fps: int):
+        result = ""
+        try:
+            ffmpeg = shutil.which("ffmpeg")
+            info = _probe(src)
+            if ffmpeg and info and info["w"] and _needs_copy(info, target, fps):
+                out = _cache_path(src, target, fps)
+                out.parent.mkdir(parents=True, exist_ok=True)
+                tmp = out.with_suffix(".part.mp4")
+                vf = [f"fps={fps}"] if info["fps"] > fps + 1 else []
+                if info["w"] * info["h"] > target[0] * target[1] * 1.3:
+                    vf.insert(0, f"scale={target[0]}:{target[1]}:force_original_aspect_ratio=increase"
+                                 ":force_divisible_by=2:flags=lanczos")
+                cmd = [ffmpeg, "-loglevel", "error", "-y", "-i", src]
+                if vf:
+                    cmd += ["-vf", ",".join(vf)]
+                cmd += ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+                        "-movflags", "+faststart", "-c:a", "aac", "-b:a", "128k", str(tmp)]
+                print(f"[live_wallpaper] making a smooth copy of {Path(src).name} "
+                      f"({info['w']}x{info['h']} @ {info['fps']:.0f} fps)")
+                proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                        creationflags=_NO_WINDOW | _BELOW_NORMAL)
+                self._proc = proc
+                _out, err = proc.communicate()
+                if proc.returncode == 0 and tmp.exists() and self.busy_with == src:
+                    os.replace(tmp, out)
+                    result = str(out)
+                    _trim_cache()
+                else:
+                    tmp.unlink(missing_ok=True)
+                    if self.busy_with == src:
+                        print(f"[live_wallpaper] ffmpeg failed: {(err or b'').decode(errors='ignore')[-300:]}")
+        except Exception as e:
+            print(f"[live_wallpaper] could not optimize {src!r}: {e}")
+        if self.busy_with == src:
+            self.busy_with = ""
+            self._proc = None
+            self.finished.emit(src, result)
+
+
 # ── Manager ──────────────────────────────────────────────────────────────────
 
 class LiveWallpaperManager(QObject):
@@ -751,6 +883,8 @@ class LiveWallpaperManager(QObject):
         self._host: Optional[Tuple[int, int, bool]] = None
         self.surfaces: List[_Surface] = []
         self._errors = 0
+        self._optimizer = _VideoOptimizer(self)
+        self._optimizer.finished.connect(self._on_optimized)
 
         self._tick_timer = QTimer(self)                  # auto-pause, Explorer restarts, JARVIS changes
         self._tick_timer.timeout.connect(self._tick)
@@ -799,6 +933,7 @@ class LiveWallpaperManager(QObject):
         if self.cfg["kind"] == "video" and not os.path.isfile(self.cfg["path"]):
             print(f"[live_wallpaper] video not found: {self.cfg['path']!r}; using a scene")
             self.cfg["kind"] = "scene"
+        source = self._source_for(self.cfg["path"]) if self.cfg["kind"] == "video" else ""
         self._host = _desktop_host()
         if self._host is None:
             print("[live_wallpaper] desktop window not found")
@@ -812,7 +947,7 @@ class LiveWallpaperManager(QObject):
                 s.hwnd = _attach(s.canvas, self._host, rect)
                 if s.kind == "video":
                     s.player.errorOccurred.connect(self._on_error)
-                s.start(self.cfg["path"])
+                s.start(source, hold=self.optimizing())
                 self.surfaces.append(s)
             except Exception as e:
                 print(f"[live_wallpaper] could not start on monitor {i + 1}: {e}")
@@ -825,6 +960,48 @@ class LiveWallpaperManager(QObject):
             self._rotate_timer.start(mins * 60_000)
         else:
             self._rotate_timer.stop()
+
+    # smooth copies
+    def _copy_settings(self) -> Tuple[Tuple[int, int], int]:
+        mons = _monitors() or [(0, (0, 0, 1920, 1080), True)]
+        if self.cfg["monitors"] == "primary":
+            mons = mons[:1]
+        w, h = max(((r[2] - r[0], r[3] - r[1]) for _m, r, _p in mons), key=lambda s: s[0] * s[1])
+        return (w, h), (60 if self.cfg["fps"] >= 60 else 30)
+
+    def _source_for(self, path: str) -> str:
+        """The file to actually play: a ready smooth copy, else the original (and start a copy)."""
+        if not self.cfg.get("optimize", True) or path.lower().endswith(".gif"):
+            self._optimizer.cancel()
+            return path
+        try:
+            target, fps = self._copy_settings()
+            copy = _cache_path(path, target, fps)
+        except OSError:
+            return path
+        if copy.exists():
+            self._optimizer.cancel()
+            return str(copy)
+        self._optimizer.start(path, target, fps)
+        return path
+
+    def _on_optimized(self, src: str, copy: str):
+        if self.cfg["kind"] != "video" or os.path.normcase(self.cfg["path"]) != os.path.normcase(src):
+            return
+        if not copy:                     # not needed, or ffmpeg missing / failed: play the original
+            for s in self.surfaces:
+                if s.kind == "video" and s.video.hold:
+                    s.video.hold = False
+                    if not s.paused:
+                        s.video.player.play()
+            return
+        print(f"[live_wallpaper] smooth copy ready: {copy}")
+        for s in self.surfaces:
+            if s.kind == "video":
+                s.start(copy)
+
+    def optimizing(self) -> bool:
+        return bool(self._optimizer.busy_with)
 
     def _on_error(self, _err, message: str = ""):
         print(f"[live_wallpaper] can't play {self.cfg['path']!r}: {message}")
@@ -895,8 +1072,9 @@ class LiveWallpaperManager(QObject):
         self._errors = 0
         self.save()
         if self.surfaces and all(s.kind == "video" for s in self.surfaces):
+            source = self._source_for(path)
             for s in self.surfaces:
-                s.start(path)
+                s.start(source, hold=self.optimizing())
             self._update_rotation()
         else:
             self.apply()
@@ -997,6 +1175,10 @@ class LiveWallpaperManager(QObject):
             return sub
 
         check(menu, "Live Wallpaper On", cfg["enabled"], self.set_enabled)
+        if self.optimizing():
+            busy = QAction("⏳ Making a smooth copy of this video…", menu)
+            busy.setEnabled(False)
+            menu.addAction(busy)
         if cfg["enabled"]:
             check(menu, "Pause", cfg["paused"], lambda on: self.set_option("paused", bool(on)))
             nxt = QAction("Next Wallpaper ⏭", menu)
@@ -1053,6 +1235,8 @@ class LiveWallpaperManager(QObject):
         opts.addSeparator()
         check(opts, "Pause When a Window Covers It", cfg["pause_covered"],
               lambda on: self.set_option("pause_covered", bool(on)))
+        check(opts, "Smooth Copies of Big Videos (4K / 60 fps)", cfg.get("optimize", True),
+              lambda on: (self.set_option("optimize", bool(on)), self.apply()))
         check(opts, "Pause on Battery 🔋", cfg["pause_battery"],
               lambda on: self.set_option("pause_battery", bool(on)))
 

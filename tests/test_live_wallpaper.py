@@ -140,6 +140,25 @@ class ManagerTests(_TempAppData):
             self.mgr.next_wallpaper()
         self.assertTrue(all(p != a for p in played[2:]))
 
+    def test_big_videos_get_a_smooth_copy(self):
+        need = self.lw._needs_copy
+        hd = (1920, 1080)
+        self.assertTrue(need({"w": 3840, "h": 2160, "fps": 30, "bitrate": 8_000_000}, hd, 30))
+        self.assertTrue(need({"w": 1920, "h": 1080, "fps": 60, "bitrate": 8_000_000}, hd, 30))
+        self.assertTrue(need({"w": 1920, "h": 1080, "fps": 30, "bitrate": 40_000_000}, hd, 30))
+        self.assertFalse(need({"w": 1920, "h": 1080, "fps": 30, "bitrate": 8_000_000}, hd, 30))
+        self.assertFalse(need({"w": 1920, "h": 1080, "fps": 60, "bitrate": 8_000_000}, hd, 60))
+
+    def test_ready_copy_is_played_instead_of_original(self):
+        clip = self.video("big.mp4")
+        target, fps = self.mgr._copy_settings()
+        copy = self.lw._cache_path(clip, target, fps)
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        copy.write_bytes(b"x")
+        self.assertEqual(self.mgr._source_for(clip), str(copy))
+        self.mgr.cfg["optimize"] = False
+        self.assertEqual(self.mgr._source_for(clip), clip)
+
     def test_scene_next_cycles(self):
         keys = list(self.store.SCENES)
         self.mgr.cfg.update(kind="scene", scene=keys[-1])
