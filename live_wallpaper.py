@@ -606,7 +606,11 @@ class _Canvas(QWidget):
 
     def set_image(self, img: Optional[QImage], flipped: bool = False):
         self.image, self.flipped = img, flipped
-        self._compose()
+        if (img is not None and not flipped and img.size() == QSize(*self.physical_size())
+                and img.format() in (QImage.Format.Format_RGB32, QImage.Format.Format_ARGB32_Premultiplied)):
+            self._frame = img                    # already screen-sized: no scaling copy needed
+        else:
+            self._compose()
         self._blit()
 
     def physical_size(self) -> Tuple[int, int]:
@@ -711,7 +715,7 @@ class _VideoFeed(QObject):
     def _on_frame(self, frame):
         # Main thread. Skip frames while the worker is busy or the cap isn't due yet.
         now = time.perf_counter()
-        if self._busy or not self._alive or not frame.isValid() or now < self._next_due:
+        if self._busy or not self._alive or not frame.isValid() or now < self._next_due - self._min_gap * 0.3:
             return
         # evenly spaced frames at the cap (a 30 fps video capped at 24 keeps 24, not 15)
         self._next_due = max(self._next_due + self._min_gap, now - self._min_gap)
@@ -1084,7 +1088,8 @@ class LiveWallpaperManager(QObject):
         if self.cfg["monitors"] == "primary":
             mons = mons[:1]
         w, h = max(((r[2] - r[0], r[3] - r[1]) for _m, r, _p in mons), key=lambda s: s[0] * s[1])
-        return (w, h), (60 if self.cfg["fps"] >= 60 else 30)
+        # the copy plays at the frame rate shown, so the decoder never makes frames we drop
+        return (w, h), max(10, min(60, int(self.cfg["fps"])))
 
     def _source_for(self, path: str) -> str:
         """The file to actually play: a ready smooth copy, else the original (and start a copy)."""
@@ -1232,8 +1237,9 @@ class LiveWallpaperManager(QObject):
     def set_option(self, key: str, value):
         self.cfg[key] = value
         self.save()
-        if key in ("monitors",):
-            self.apply()
+        if key in ("monitors",) or (key == "fps" and self.cfg.get("optimize", True)
+                                    and self.cfg.get("kind") == "video"):
+            self.apply()                     # monitors changed, or a copy at the new rate is wanted
             return
         for s in self.surfaces:
             s.apply_options(self.cfg)

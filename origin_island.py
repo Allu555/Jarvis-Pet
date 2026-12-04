@@ -3232,9 +3232,25 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
             or abs(self._pet_bounce_vel) > 0.05
             or self._fx_active()
         )
+        # A resting pill (music bars, timers) looks the same at 20 fps; tucked away as the
+        # little top icon there is nothing moving to show at all.
+        resting = (self._state == self.STATE_COMPACT and not self._is_hovered and not self._is_morphing
+                   and abs(self._anim_w - self._target_w) <= 0.5 and abs(self._anim_h - self._target_h) <= 0.5
+                   and now_m - getattr(self, "_sys_hud_toast_time", 0.0) >= 2.5
+                   and now_m - getattr(self, "_ambient_toast_time", 0.0) >= 2.5
+                   and not self._is_jarvis_talking and not getattr(self, "_is_voice_listening", False)
+                   and not self._fx_active())
         if needs_60:
             if self._timer.interval() != 16:
                 self._timer.setInterval(16)
+            self.update()
+        elif needs_high_fps and resting and self._is_retracted:
+            if self._timer.interval() != 250:
+                self._timer.setInterval(250)
+            self.update()
+        elif needs_high_fps and resting:
+            if self._timer.interval() != 50:
+                self._timer.setInterval(50)
             self.update()
         elif needs_high_fps:
             if self._timer.interval() != 33:

@@ -180,10 +180,12 @@ def main():
             except Exception:
                 pass
 
-    # Automatic memory optimization: trim 3s after startup, and every 60s during idle
+    # Automatic memory optimization: trim 3s after startup, then every 5 minutes. Not more
+    # often: whatever is in use (video frames, the Island) has to be paged straight back in
+    # after a trim, and doing that every minute cost more CPU than the RAM it saved.
     QTimer.singleShot(3000, _trim_working_set)
     _trim_timer = QTimer(app)
-    _trim_timer.setInterval(60000)
+    _trim_timer.setInterval(300000)
     _trim_timer.timeout.connect(_trim_working_set)
     _trim_timer.start()
 
