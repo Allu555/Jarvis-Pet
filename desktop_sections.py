@@ -29,6 +29,7 @@ import json
 import math
 import os
 import queue
+import re
 import subprocess
 import sys
 import threading
@@ -316,6 +317,51 @@ def assign(items: List[DeskItem], groups: List[dict], overrides: Dict[str, str])
     return out
 
 
+_WORD_SPLIT = re.compile(r"[\s\-_.,()\[\]{}+&]+")
+
+
+def match_score(it: DeskItem, tokens: List[str]) -> int:
+    """How well a file matches the search words; 0 means it doesn't. Every word has to be
+    somewhere in the name (the label, or the real file name for hidden extensions)."""
+    if not tokens:
+        return 0
+    label, name = it.label.lower(), it.name.lower()
+    words = [w for w in _WORD_SPLIT.split(label) if w]
+    score = 0
+    for t in tokens:
+        if label.startswith(t):
+            score += 30
+        elif any(w.startswith(t) for w in words):
+            score += 20
+        elif t in label:
+            score += 10
+        elif t in name:
+            score += 6
+        else:
+            return 0
+    if label == " ".join(tokens):
+        score += 50
+    return score
+
+
+def match_ranges(label: str, tokens: List[str]) -> List[Tuple[int, int]]:
+    """Where the search words are in ``label`` (start, end), merged, for highlighting."""
+    low = label.lower()
+    spans = []
+    for t in tokens:
+        i = low.find(t)
+        if i >= 0:
+            spans.append((i, i + len(t)))
+    spans.sort()
+    out: List[Tuple[int, int]] = []
+    for a, b in spans:
+        if out and a <= out[-1][1]:
+            out[-1] = (out[-1][0], max(out[-1][1], b))
+        else:
+            out.append((a, b))
+    return out
+
+
 def sort_items(items: List[DeskItem], mode: str, order: List[str]) -> List[DeskItem]:
     by_name = sorted(items, key=lambda i: (i.kind != "system", not i.is_dir, i.label.lower()))
     if mode == "type":
@@ -426,6 +472,21 @@ class _WCA_DATA(ctypes.Structure):
     _fields_ = [("Attribute", ctypes.c_int), ("Data", ctypes.c_void_p), ("SizeOfData", ctypes.c_size_t)]
 
 
+_swca = None
+
+
+def _set_composition(hwnd: int, data) -> bool:
+    """Our own handle on SetWindowCompositionAttribute: other modules (taskbar_service.py)
+    set different argtypes on the shared ctypes.windll.user32 one."""
+    global _swca
+    if _swca is None:
+        fn = ctypes.WinDLL("user32").SetWindowCompositionAttribute
+        fn.argtypes = [wt.HWND, ctypes.POINTER(_WCA_DATA)]
+        fn.restype = wt.BOOL
+        _swca = fn
+    return bool(_swca(wt.HWND(hwnd), ctypes.byref(data)))
+
+
 def _enable_glass(hwnd: int) -> bool:
     """Windows 11: real frosted glass (acrylic blur of whatever is behind) with rounded corners.
     Returns False where that isn't available; the section then paints its own glass."""
@@ -434,7 +495,7 @@ def _enable_glass(hwnd: int) -> bool:
     try:
         acc = _ACCENT_POLICY(4, 2, 0x01000000, 0)        # ACCENT_ENABLE_ACRYLICBLURBEHIND, no tint
         data = _WCA_DATA(19, ctypes.cast(ctypes.pointer(acc), ctypes.c_void_p), ctypes.sizeof(acc))
-        if not ctypes.windll.user32.SetWindowCompositionAttribute(wt.HWND(hwnd), ctypes.byref(data)):
+        if not _set_composition(hwnd, data):
             return False
         dwm = ctypes.windll.dwmapi
         round_ = ctypes.c_int(2)                         # DWMWCP_ROUND
@@ -442,7 +503,8 @@ def _enable_glass(hwnd: int) -> bool:
         none = ctypes.c_uint(0xFFFFFFFE)                 # DWMWA_COLOR_NONE: we draw our own border
         dwm.DwmSetWindowAttribute(wt.HWND(hwnd), 34, ctypes.byref(none), 4)
         return True
-    except (AttributeError, OSError):
+    except Exception as e:                               # never let the look break the sections
+        print(f"[desktop_sections] glass unavailable: {e}")
         return False
 
 
@@ -582,7 +644,13 @@ class Section(QWidget):
         self._ripples: List[Tuple[str, QPointF, float]] = []
         self._win_hover_t = 0.0
         self._hdr_hover = ""                # "roll" | "more" | ""
-        self._hdr_t = {"roll": 0.0, "more": 0.0}
+        self._hdr_t = {"roll": 0.0, "more": 0.0, "find": 0.0}
+        # search: matches glow, the rest fade; a rolled-up box with a match opens
+        self._search_open = False
+        self._search_t = 0.0
+        self._dim_t = 0.0
+        self._hits: set = set()
+        self._flash: Dict[str, float] = {}
         self._full_h = 0
         self._h_cur = 0.0
         self._h_target = 0.0
@@ -608,7 +676,7 @@ class Section(QWidget):
 
     @property
     def rolled(self) -> bool:
-        return bool(self.group.get("rolled")) and not self._peek
+        return bool(self.group.get("rolled")) and not self._peek and not self._search_open
 
     @property
     def accent(self) -> QColor:
@@ -674,6 +742,50 @@ class Section(QWidget):
         self.scroll = min(self.scroll, self.max_scroll())
         self.update()
 
+    # ── search ───────────────────────────────────────────────────────────────
+
+    def search_changed(self):
+        """The search text changed: open a rolled-up box that has a match, scroll to the first."""
+        q = bool(self.mgr.query)
+        hits = [n for n, it in enumerate(self.items) if self.mgr.is_hit(it)] if q else []
+        if q:
+            self._hits = {self.items[n].key for n in hits}
+        want = q and bool(hits) and bool(self.group.get("rolled"))
+        if want != self._search_open:
+            self._search_open = want
+            self.apply_geometry(animate=True)
+        if hits:
+            self.ensure_visible(hits[0])
+        self._kick()
+
+    def ensure_visible(self, i: int):
+        if not (0 <= i < len(self.items)):
+            return
+        top = (i // self.cols()) * CELL_H
+        view = self.grid_rect().height() - 4
+        if top < self.scroll_target:
+            self.scroll_target = float(top)
+        elif top + CELL_H > self.scroll_target + view:
+            self.scroll_target = float(top + CELL_H - view)
+        self.scroll_target = max(0.0, min(self.max_scroll(), self.scroll_target))
+        self._kick()
+
+    def reveal(self, key: str, select: bool = True, flash: bool = True):
+        """Show one file: open the box if it is rolled up, scroll to it, select it, flash it."""
+        i = next((n for n, it in enumerate(self.items) if it.key == key), -1)
+        if i < 0:
+            return
+        if self.group.get("rolled") and not self._search_open:
+            self._search_open = True
+            self.apply_geometry(animate=True)
+        self.ensure_visible(i)
+        if select:
+            self.selected = {key}
+            self.anchor = i
+        if flash:
+            self._flash[key] = time.monotonic()
+        self._kick()
+
     def settle(self):
         """Jump every animation to its end (used by tests and before saving sizes)."""
         self._h_cur = self._h_target
@@ -683,6 +795,8 @@ class Section(QWidget):
         self._appear_at = 0.0
         self._bounces.clear()
         self._ripples.clear()
+        self._flash.clear()
+        self._search_t = 1.0 if self.mgr.query else 0.0
         self._anim.stop()
 
     # ── animation ────────────────────────────────────────────────────────────
@@ -719,6 +833,11 @@ class Section(QWidget):
         for name in self._hdr_t:
             self._hdr_t[name] = approach(self._hdr_t[name], 1.0 if self._hdr_hover == name else 0.0, 14.0)
         self.scroll = approach(self.scroll, self.scroll_target, 16.0)
+        searching = bool(self.mgr.query)
+        self._search_t = approach(self._search_t, 1.0 if searching else 0.0, 10.0)
+        self._dim_t = approach(self._dim_t, 1.0 if searching and not self._hits else 0.0, 9.0)
+        if self._search_t <= 0.0 and not searching:
+            self._hits = set()
         if abs(self._h_cur - self._h_target) > 0.5:
             self._h_cur = approach(self._h_cur, self._h_target, 14.0)
             self.resize(self.width(), max(TITLE_H, int(round(self._h_cur))))
@@ -728,7 +847,8 @@ class Section(QWidget):
             self.resize(self.width(), int(self._h_target))
         self._bounces = {k: t for k, t in self._bounces.items() if now - t < 0.6}
         self._ripples = [r for r in self._ripples if now - r[2] < 0.55]
-        if self._bounces or self._ripples or self.drop_index >= 0 or now - self._appear_at < 1.2:
+        self._flash = {k: t for k, t in self._flash.items() if now - t < 1.3}
+        if self._bounces or self._ripples or self._flash or self.drop_index >= 0 or now - self._appear_at < 1.2:
             busy = True
         self.update()
         if not busy:
@@ -750,6 +870,8 @@ class Section(QWidget):
         now = time.monotonic()
         appear = self._appear()
         hov = self._win_hover_t
+        dim = 1.0 - 0.62 * self._dim_t
+        p.setOpacity(dim)
         radius = 8.0 if self._glass else 14.0
         r = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
         shape = QPainterPath()
@@ -786,7 +908,7 @@ class Section(QWidget):
             p.drawPath(shape)
 
         p.save()
-        p.setOpacity(appear)
+        p.setOpacity(appear * dim)
         p.translate(0, (1.0 - appear) * 8.0)
         self._paint_header(p, w, acc)
         p.restore()
@@ -817,7 +939,7 @@ class Section(QWidget):
         lp.fillRect(QRect(0, g.top(), w, h - g.top()), fade)
         lp.end()
         p.save()
-        p.setOpacity(appear)
+        p.setOpacity(appear * dim)
         p.translate(0, (1.0 - appear) * 12.0)
         p.drawImage(0, 0, layer)
         p.restore()
@@ -835,7 +957,7 @@ class Section(QWidget):
             p.drawRoundedRect(QRectF(w - 7, y, 3.0, bar), 1.5, 1.5)
         if hov > 0.02:
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(255, 255, 255, int(130 * hov)))
+            p.setBrush(QColor(255, 255, 255, int(130 * hov * dim)))
             for dx, dy in ((6, 6), (10, 6), (6, 10), (14, 6), (10, 10), (6, 14)):
                 p.drawEllipse(QPointF(w - dx, h - dy), 1.1, 1.1)
 
@@ -865,9 +987,11 @@ class Section(QWidget):
         p.setFont(_font(10, QFont.Weight.DemiBold))
         fm = p.fontMetrics()
         count = str(len(self.items))
+        if self._search_t > 0.5 and self.mgr.query:
+            count = f"{len(self._hits)} of {len(self.items)}"
         pill_font = _font(7.5, QFont.Weight.Bold)
         pill_w = QFontMetrics(pill_font).horizontalAdvance(count) + 14
-        room = w - 46 - 72 - pill_w
+        room = w - 46 - 100 - pill_w
         title = fm.elidedText(self.group.get("title", ""), Qt.TextElideMode.ElideRight, max(30, room))
         tx = 46.0
         p.setPen(QColor(0, 0, 0, 120))
@@ -886,7 +1010,8 @@ class Section(QWidget):
         # header buttons: roll (chevron) always faintly there, "more" appears on hover
         roll_r, more_r = self._hdr_rects()
         hov = self._win_hover_t
-        for name, rect, glyph, base in (("more", more_r, "", 0.0), ("roll", roll_r, "", 0.45)):
+        for name, rect, glyph, base in (("find", self._find_rect(), "", 0.0),
+                                        ("more", more_r, "", 0.0), ("roll", roll_r, "", 0.45)):
             t = self._hdr_t[name]
             vis = max(base, hov)
             if vis <= 0.02:
@@ -921,6 +1046,9 @@ class Section(QWidget):
         top = (TITLE_H - 26) / 2.0
         return QRectF(w - 36, top, 26, 26), QRectF(w - 64, top, 26, 26)
 
+    def _find_rect(self) -> QRectF:
+        return QRectF(self.width() - 92, (TITLE_H - 26) / 2.0, 26, 26)
+
     def _paint_items(self, p: QPainter, g: QRect, acc: QColor, now: float):
         if not self.items:
             box = QRectF(g).adjusted(6, 8, -6, -8)
@@ -942,6 +1070,7 @@ class Section(QWidget):
         fm = QFontMetrics(label_font)
         dpr = self.devicePixelRatioF()
         appear_age = now - self._appear_at if self._appear_at else 99.0
+        st = self._search_t if self._hits or self.mgr.query else 0.0
         for i, it in enumerate(self.items):
             c = self.cell_rect(i)
             if c.bottom() < g.top() - 4 or c.top() > g.bottom() + 4:
@@ -956,11 +1085,28 @@ class Section(QWidget):
             hv = self._hover_t.get(k, 0.0)
             sel = k in self.selected
             press = self._press_t if k == self._press_key else 0.0
+            hit = st > 0.0 and k in self._hits
             p.save()
-            p.setOpacity(fade_in)
+            p.setOpacity(fade_in * (1.0 - 0.8 * st * max(0.0, 1.0 - hv) if st > 0.0 and not hit else 1.0))
             if fade_in < 1.0:
                 p.translate(0, (1.0 - fade_in) * 10.0)
             tile = c.adjusted(5, 3, -5, -3)
+            if hit and not sel:                 # search match: soft accent card
+                fill = QLinearGradient(tile.topLeft(), tile.bottomLeft())
+                fill.setColorAt(0.0, _alpha(acc, int(70 * st)))
+                fill.setColorAt(1.0, _alpha(acc, int(22 * st)))
+                p.setPen(QPen(_mix(acc, QColor(255, 255, 255), 0.3, int(170 * st)), 1.2))
+                p.setBrush(fill)
+                p.drawRoundedRect(tile, 10, 10)
+            if k in self._flash:                # revealed from the search: a ring that rings out
+                ft = (now - self._flash[k]) / 1.3
+                for wave in (0.0, 0.28):
+                    t = (ft - wave) / (1.0 - wave)
+                    if 0.0 <= t <= 1.0:
+                        grow = 2 + 9 * _ease_out(t)
+                        p.setPen(QPen(_mix(acc, QColor(255, 255, 255), 0.45, int(230 * (1 - t))), 2.2))
+                        p.setBrush(Qt.BrushStyle.NoBrush)
+                        p.drawRoundedRect(tile.adjusted(-grow, -grow, grow, grow), 10 + grow, 10 + grow)
             if sel:
                 fill = QLinearGradient(tile.topLeft(), tile.bottomLeft())
                 fill.setColorAt(0.0, _alpha(acc, 105))
@@ -971,7 +1117,7 @@ class Section(QWidget):
                 p.setPen(QPen(_mix(acc, QColor(255, 255, 255), 0.35, 220), 1.0))
                 p.setBrush(fill)
                 p.drawRoundedRect(tile, 10, 10)
-            elif hv > 0.01:
+            elif hv > 0.01 and not hit:
                 fill = QLinearGradient(tile.topLeft(), tile.bottomLeft())
                 fill.setColorAt(0.0, QColor(255, 255, 255, int(34 * hv)))
                 fill.setColorAt(1.0, QColor(255, 255, 255, int(12 * hv)))
@@ -998,9 +1144,9 @@ class Section(QWidget):
             lift = -3.5 * hv - 6.0 * max(0.0, bounce)
             scale = 1.0 + 0.09 * hv - 0.07 * press + 0.12 * bounce
             icx, icy = c.center().x(), c.top() + 10 + ICON / 2.0
-            if hv > 0.01 or sel:
+            if hv > 0.01 or sel or hit:
                 halo = QRadialGradient(QPointF(icx, icy), ICON * 0.9)
-                halo.setColorAt(0.0, _alpha(acc, int(95 * max(hv, 0.6 if sel else 0.0))))
+                halo.setColorAt(0.0, _alpha(acc, int(95 * max(hv, 0.6 if sel else 0.0, 0.55 * st if hit else 0.0))))
                 halo.setColorAt(1.0, _alpha(acc, 0))
                 p.setPen(Qt.PenStyle.NoPen)
                 p.setBrush(halo)
@@ -1070,6 +1216,9 @@ class Section(QWidget):
         if roll_r.contains(pos):
             self.mgr.set_rolled(self.gid, not self.group.get("rolled"))
             return
+        if self._find_rect().contains(pos) and self._win_hover_t > 0.3:
+            self.mgr.open_search("")
+            return
         if more_r.contains(pos) and self._win_hover_t > 0.3:
             menu = _styled_menu(self, self.accent)
             self.mgr.populate_section_menu(menu, self)
@@ -1111,7 +1260,8 @@ class Section(QWidget):
         if self._press is None:
             i = self.index_at(pos)
             roll_r, more_r = self._hdr_rects()
-            hdr = "roll" if roll_r.contains(pos) else ("more" if more_r.contains(pos) else "")
+            hdr = ("roll" if roll_r.contains(pos) else "more" if more_r.contains(pos)
+                   else "find" if self._find_rect().contains(pos) else "")
             if i != self.hover or hdr != self._hdr_hover:
                 self.hover, self._hdr_hover = i, hdr
                 self._kick()
@@ -1162,7 +1312,7 @@ class Section(QWidget):
     def mouseDoubleClickEvent(self, e):
         pos = e.position()
         roll_r, more_r = self._hdr_rects()
-        if roll_r.contains(pos) or more_r.contains(pos):
+        if roll_r.contains(pos) or more_r.contains(pos) or self._find_rect().contains(pos):
             return
         if pos.y() < TITLE_H:
             self.mgr.set_rolled(self.gid, not self.group.get("rolled"))
@@ -1216,6 +1366,11 @@ class Section(QWidget):
         elif k == Qt.Key.Key_Escape:
             self.selected.clear()
             self._kick()
+        elif k == Qt.Key.Key_F and e.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self.mgr.open_search("")
+        elif (e.text() and e.text().isprintable() and not e.text().isspace() and not e.modifiers()
+              & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier)):
+            self.mgr.open_search(e.text())          # just start typing to search
         else:
             super().keyPressEvent(e)
 
@@ -1429,6 +1584,11 @@ class DesktopSections(QObject):
         self._provider: Optional[QFileIconProvider] = None
         self._thumb_loader: Optional[_Thumbs] = None
         self._hid_icons = False
+        self.query = ""                              # the desktop search text
+        self._hits: set = set()
+        self._gid_of: Dict[str, str] = {}
+        self._search = None                          # desktop_search.DesktopSearch, made on first use
+        self.hotkey = ""
         self._watcher = QFileSystemWatcher(self)
         self._watcher.directoryChanged.connect(lambda _p: self.refresh_soon())
         self._refresh_timer = QTimer(self)
@@ -1511,9 +1671,18 @@ class DesktopSections(QObject):
         self.refresh()
         self._hide_windows_icons()
         self._tick_timer.start(700)
+        if not self.hotkey:
+            import desktop_search
+            self.hotkey = desktop_search.register_hotkey(self.open_search)
 
     def _stop(self):
         self._tick_timer.stop()
+        if self._search is not None:
+            self._search.hide()
+        if self.hotkey:
+            import desktop_search
+            desktop_search.unregister_hotkey()
+            self.hotkey = ""
         for s in list(self.sections.values()):
             s.close()
             s.deleteLater()
@@ -1524,6 +1693,9 @@ class DesktopSections(QObject):
 
     def _teardown(self):
         self._tick_timer.stop()
+        if self.hotkey:
+            import desktop_search
+            desktop_search.unregister_hotkey()
         self._show_windows_icons()
 
     def _hide_windows_icons(self):
@@ -1565,6 +1737,7 @@ class DesktopSections(QObject):
             if real in live:                       # dropped files that have now arrived
                 self.cfg["overrides"][real] = self.cfg["overrides"].pop(k)
         by_group = assign(self.items, self.cfg["groups"], self.cfg["overrides"])
+        self._gid_of = {it.key: gid for gid, lst in by_group.items() for it in lst}
         new_layout = []
         for g in self.cfg["groups"]:
             gid = g["id"]
@@ -1593,6 +1766,59 @@ class DesktopSections(QObject):
                 sec.set_items(items)
         if new_layout:
             self._place_new(new_layout)
+        if self.query:
+            self.set_query(self.query)
+        if self._search is not None and self._search.isVisible():
+            self._search.requery()
+
+    # ── search ───────────────────────────────────────────────────────────────
+
+    def search(self, text: str, limit: int = 60) -> List[Tuple[DeskItem, str, int]]:
+        """(file, section id, score) for every file matching ``text``, best first."""
+        tokens = text.lower().split()
+        out = []
+        for it in self.items:
+            gid = self._gid_of.get(it.key)
+            if gid in self.sections:
+                score = match_score(it, tokens)
+                if score:
+                    out.append((it, gid, score))
+        out.sort(key=lambda r: (-r[2], r[0].label.lower()))
+        return out[:limit]
+
+    def recent(self, n: int = 6) -> List[Tuple[DeskItem, str, int]]:
+        files = [it for it in self.items if it.kind != "system" and self._gid_of.get(it.key) in self.sections]
+        files.sort(key=lambda i: -i.mtime)
+        return [(it, self._gid_of[it.key], 0) for it in files[:n]]
+
+    def set_query(self, text: str):
+        """Light up the matching files in every box (empty text: back to normal)."""
+        self.query = text.strip()
+        self._hits = {it.key for it, _g, _s in self.search(self.query, limit=1 << 30)} if self.query else set()
+        for sec in self.sections.values():
+            sec.search_changed()
+
+    def is_hit(self, it: DeskItem) -> bool:
+        return not self.query or it.key in self._hits
+
+    def section_of(self, it: DeskItem) -> Optional[Section]:
+        return self.sections.get(self._gid_of.get(it.key, ""))
+
+    def reveal(self, it: DeskItem, select: bool = True, flash: bool = True) -> Optional[Section]:
+        sec = self.section_of(it)
+        if sec is not None:
+            sec.reveal(it.key, select, flash)
+            if select:
+                self.clear_other_selections(sec)
+        return sec
+
+    def open_search(self, text: str = ""):
+        if not self.enabled:
+            return
+        if self._search is None:
+            import desktop_search
+            self._search = desktop_search.DesktopSearch(self)
+        self._search.popup(text)
 
     def _place_new(self, gids: List[str]):
         """Put sections that have no saved place into free space, top-left first."""
@@ -1887,6 +2113,8 @@ class DesktopSections(QObject):
             menu.addAction(note)
             return
         menu.addSeparator()
+        menu.addAction("Search Desktop…" + (f"  ({self.hotkey})" if self.hotkey else ""),
+                       lambda: self.open_search(""))
         menu.addAction("New Section", lambda: self.new_section(QCursor.pos()))
         menu.addAction("Arrange Sections", self.arrange)
         menu.addAction("Open Desktop Folder", lambda: os.startfile(self.folders[0]))
@@ -1895,6 +2123,8 @@ class DesktopSections(QObject):
 
     def populate_section_menu(self, menu: QMenu, sec: Section):
         g = self.group(sec.gid)
+        menu.addAction("Search Desktop…  (Ctrl+F)", lambda: self.open_search(""))
+        menu.addSeparator()
         menu.addAction("Rename Section…", lambda: sec.start_rename(None))
         sort = menu.addMenu("Sort By")
         for key, label in SORTS:

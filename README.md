@@ -168,6 +168,10 @@ Sort a messy desktop into tidy boxes, like folders on an Android home screen. Tu
   - Drag files out to Explorer, an app or the Recycle Bin, or drop files from Explorer onto a box to put them on the desktop there.
   - Right-click a file: Open, Open File Location, Move to Section, Rename (F2), Delete (Del, to the Recycle Bin), Properties.
   - Right-click a title: rename, sort (name, type, date, size, your order), new folder, new section.
+- **Search**: press **Win+Alt+F** (or **Ctrl+Alt+Shift+F** if another app has it), click the 🔍 in a box's title, press **Ctrl+F**, or just start typing on a box.
+  - A glass search bar drops in and lists the best matches with the matching letters lit up, plus each file's type, size, age and section. With nothing typed, it shows your most recently changed files.
+  - On the desktop, matching files glow and the rest fade. A rolled-up box that holds a match opens until you close the search.
+  - **↑↓** shows the file in its box, **Enter** opens it, **Ctrl+Enter** shows it in File Explorer, **Tab** narrows to one section, right-click gives the file menu, and **Esc** closes.
 - **Looks**:
   - Each box is real frosted glass on Windows 11 (an acrylic blur of your wallpaper) with its own accent colour and icon badge. Pick another colour from **Color** in the right-click menu.
   - Icons lift and glow on hover, clicks ripple, opened files bounce, and the list scrolls smoothly with soft fading edges.

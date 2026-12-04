@@ -10,6 +10,7 @@ import importlib
 import os
 import sys
 import tempfile
+import time
 import unittest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
@@ -89,6 +90,59 @@ class LogicTests(unittest.TestCase):
         lines = self.ds._two_lines(fm, "A really quite long desktop file name that goes on.pdf", 70)
         self.assertEqual(len(lines), 2)
         self.assertTrue(lines[1].endswith("…"))
+
+
+class SearchLogicTests(unittest.TestCase):
+    def item(self, name):
+        import desktop_sections as ds
+        return ds.DeskItem(name, name, ds.display_label(name, False, True), "document", False, 0.0, 0)
+
+    def test_match_score_order(self):
+        import desktop_sections as ds
+        score = lambda name, q: ds.match_score(self.item(name), q.lower().split())
+        self.assertEqual(score("Resume.pdf", "zip"), 0)
+        self.assertGreater(score("Report.pdf", "rep"), score("Beach report.pdf", "rep"))       # start of name
+        self.assertGreater(score("Beach report.pdf", "rep"), score("Prepare.pdf", "rep"))      # start of a word
+        self.assertGreater(score("Resume.pdf", "pdf"), 0)                                      # hidden extension
+        self.assertGreater(score("Tax return 2026.pdf", "2026 tax"), 0)                        # any word order
+        self.assertEqual(score("Tax return 2026.pdf", "tax 2025"), 0)                          # every word needed
+
+    def test_match_ranges_merge(self):
+        import desktop_sections as ds
+        self.assertEqual(ds.match_ranges("Beach report", ["rep", "repo"]), [(6, 10)])
+        self.assertEqual(ds.match_ranges("Beach report", ["bea", "port"]), [(0, 3), (8, 12)])
+
+    def test_describe(self):
+        import desktop_search
+        import desktop_sections as ds
+        it = ds.DeskItem("C:/x/a.pdf", "a.pdf", "a", "document", False, time.time() - 3 * 86400, 2 * 1024 * 1024)
+        self.assertEqual(desktop_search.describe(it), "PDF document  ·  2 MB  ·  3 days ago")
+        self.assertEqual(desktop_search.human_size(512), "512 bytes")
+        self.assertEqual(desktop_search.ago(time.time() - 30), "just now")
+
+
+class GlassTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == "win32", "Windows only")
+    def test_glass_survives_other_modules_argtypes(self):
+        """taskbar_service.py sets its own argtypes on the shared user32 function; that broke every
+        section after the first one."""
+        import ctypes
+        import desktop_sections
+
+        class Other(ctypes.Structure):
+            _fields_ = [("x", ctypes.c_int)]
+        shared = ctypes.windll.user32.SetWindowCompositionAttribute
+        old = shared.argtypes
+        shared.argtypes = [ctypes.c_void_p, ctypes.POINTER(Other)]
+        try:
+            desktop_sections._swca = None
+            acc = desktop_sections._ACCENT_POLICY(4, 2, 0, 0)
+            data = desktop_sections._WCA_DATA(19, ctypes.cast(ctypes.pointer(acc), ctypes.c_void_p),
+                                              ctypes.sizeof(acc))
+            self.assertFalse(desktop_sections._set_composition(0, data))     # no window: just False
+            self.assertIsInstance(desktop_sections._enable_glass(0), bool)   # never raises
+        finally:
+            shared.argtypes = old
 
 
 class ManagerTests(unittest.TestCase):
@@ -184,6 +238,43 @@ class ManagerTests(unittest.TestCase):
         m.refresh()
         self.assertFalse(os.path.exists(os.path.join(src, "report.pdf")))
         self.assertEqual([i.name for i in m.sections[gid].items], ["report.pdf"])
+
+    def test_search_lights_up_matches(self):
+        m = self.mgr
+        m.set_enabled(True)
+        m.set_rolled("documents", True)
+        m.sections["documents"].settle()
+        m.open_search("b")
+        s = m._search
+        self.assertEqual([r[0].name for r in s.results], ["b.pdf"])
+        docs = m.sections["documents"]
+        self.assertEqual(docs._hits, {docs.items[1].key})
+        self.assertFalse(docs.rolled)                             # rolled-up box opens for its match
+        self.assertEqual(m.sections["images"]._hits, set())
+        s.edit.setText("pdf")
+        self.assertEqual(len(s.results), 2)
+        self.assertEqual(s.chip_groups(), [])                     # all in one section: no chips
+        s._move(1)
+        self.assertEqual(docs.selected, {docs.items[1].key})      # arrow keys show it in its box
+        s.edit.setText("")
+        self.assertEqual(s.mode, "recent")
+        self.assertEqual(m.query, "")
+        s.hide()
+        self.assertTrue(docs.rolled)                              # rolls back up afterwards
+
+    def test_search_chips_filter(self):
+        m = self.mgr
+        m.set_enabled(True)
+        open(os.path.join(self.desk, "game notes.txt"), "w").close()
+        m.refresh()
+        m.open_search("game")
+        s = m._search
+        self.assertEqual({g for g, _n in s.chip_groups()}, {"apps", "documents"})
+        s.set_filter("documents")
+        self.assertEqual([r[0].name for r in s.results], ["game notes.txt"])
+        s.edit.setText("zzz")
+        self.assertEqual(s.mode, "empty")
+        s.hide()
 
     def test_off_removes_sections(self):
         m = self.mgr
