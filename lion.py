@@ -761,6 +761,9 @@ class LionWindow(QWidget):
             ("Iron Man (Mark 85) 🤖🔴", "ironman"),
             ("Pikachu ⚡💛", "pikachu"),
             ("Astro Bot 🤖💙", "astro_bot"),
+            ("Deadpool ⚔️🔴", "deadpool"),
+            ("Shiba Samurai 🐕⚔️", "shiba_samurai"),
+            ("Shadow Dragon 🐉💜", "shadow_dragon"),
             ("Kid Goku 🥋", "goku"),
             ("Venom 🕷️", "venom"),
             ("Spider-Man 🕷️🕸️", "spiderman"),
@@ -1330,8 +1333,8 @@ class LionWindow(QWidget):
                 self._bubble.show_message("MAXIMUM EFFORT! ⚔️🔴🌮\nBreaking the fourth wall on your desktop!", self._move.x, self._move.y, self._pet_size, duration=4.5)
             elif pet == "pikachu":
                 self._bubble.show_message("PIKA-CHUUUUU! ⚡⚡💛\n100,000 Volt Thunderbolt!", self._move.x, self._move.y, self._pet_size, duration=4.5)
-            elif pet == "toothless":
-                self._bubble.show_message("NIGHT FURY PLASMA BLAST! 🐉💜⚡\n*Happy dragon roar!*", self._move.x, self._move.y, self._pet_size, duration=4.5)
+            elif pet == "toothless" or pet == "shadow_dragon":
+                self._bubble.show_message("SHADOW PLASMA BLAST! 🐉💜⚡\n*Happy dragon roar!*", self._move.x, self._move.y, self._pet_size, duration=4.5)
             elif pet == "astro_bot":
                 self._bubble.show_message("ASTRO SPIN BOOST! 🤖💙✨\nAll circuits energized!", self._move.x, self._move.y, self._pet_size, duration=4.5)
             elif pet == "shiba_samurai":
@@ -1523,8 +1526,8 @@ class LionWindow(QWidget):
             self._bubble.show_message("Hey! Nice desktop you got here! ⚔️🔴\nGot any chimichangas?", self._move.x, self._move.y, self._pet_size, duration=4.5)
         elif pet_key == "pikachu":
             self._bubble.show_message("Pika-Pi! ⚡💛\nPikachu is ready to spark up your day!", self._move.x, self._move.y, self._pet_size, duration=4.5)
-        elif pet_key == "toothless":
-            self._bubble.show_message("Rrr-purr! 🐉🖤\nToothless the Night Fury has landed!", self._move.x, self._move.y, self._pet_size, duration=4.5)
+        elif pet_key == "toothless" or pet_key == "shadow_dragon":
+            self._bubble.show_message("Rrr-purr! 🐉🖤\nShadow Dragon has landed!", self._move.x, self._move.y, self._pet_size, duration=4.5)
         elif pet_key == "astro_bot":
             self._bubble.show_message("Beep-boop! 🤖💙\nAstro Bot ready for desktop adventures!", self._move.x, self._move.y, self._pet_size, duration=4.5)
         elif pet_key == "shiba_samurai":
