@@ -168,6 +168,10 @@ Sort a messy desktop into tidy boxes, like folders on an Android home screen. Tu
   - Drag files out to Explorer, an app or the Recycle Bin, or drop files from Explorer onto a box to put them on the desktop there.
   - Right-click a file: Open, Open File Location, Move to Section, Rename (F2), Delete (Del, to the Recycle Bin), Properties.
   - Right-click a title: rename, sort (name, type, date, size, your order), new folder, new section.
+- **Looks**:
+  - Each box is real frosted glass on Windows 11 (an acrylic blur of your wallpaper) with its own accent colour and icon badge. Pick another colour from **Color** in the right-click menu.
+  - Icons lift and glow on hover, clicks ripple, opened files bounce, and the list scrolls smoothly with soft fading edges.
+  - Roll-up is animated, and a box glows while you drag files over it.
 - Windows' own icons are hidden while sections are on. Your files never move, and the icons come back when you turn sections off or quit PixelPet.
 - The boxes stay behind your windows and come up with **Show Desktop (Win+D)**.
 - Settings live in `%APPDATA%\PixelPet\desktop_sections.json`.

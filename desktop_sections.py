@@ -40,8 +40,9 @@ from typing import Dict, List, Optional, Tuple
 
 from PySide6.QtCore import (QFileInfo, QFileSystemWatcher, QMimeData, QObject, QPoint, QPointF,
                             QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal)
-from PySide6.QtGui import (QAction, QColor, QCursor, QDrag, QFont, QFontMetrics, QGuiApplication,
-                           QImage, QImageReader, QPainter, QPainterPath, QPen, QPixmap)
+from PySide6.QtGui import (QAction, QActionGroup, QBrush, QColor, QCursor, QDrag, QFont, QFontMetrics,
+                           QGuiApplication, QIcon, QImage, QImageReader, QLinearGradient, QPainter,
+                           QPainterPath, QPen, QPixmap, QRadialGradient)
 from PySide6.QtWidgets import QApplication, QFileIconProvider, QLineEdit, QMenu, QWidget
 
 CONFIG_PATH = Path(os.environ.get("APPDATA", Path.home())) / "PixelPet" / "desktop_sections.json"
@@ -77,14 +78,117 @@ SORTS = (("name", "Name"), ("type", "Type"), ("date", "Date Modified"), ("size",
 SKIP_NAMES = {"desktop.ini", "thumbs.db", ".ds_store"}
 
 # geometry (logical px)
-CELL_W, CELL_H = 84, 86
+CELL_W, CELL_H = 86, 92
 ICON = 40
-TITLE_H = 32
+TITLE_H = 42
 PAD = 10
 GRIP = 14
 DEFAULT_COLS = 4
 DEFAULT_ROWS = 3
 GAP = 14
+
+
+# look: an accent colour and a Segoe Fluent Icons glyph per section
+SECTION_STYLE = {
+    "apps": ((139, 92, 246), "\uE71D"),
+    "folders": ((245, 166, 35), "\uE8B7"),
+    "documents": ((45, 212, 191), "\uE8A5"),
+    "images": ((236, 72, 153), "\uEB9F"),
+    "videos": ((239, 68, 68), "\uE714"),
+    "music": ((34, 197, 94), "\uEC4F"),
+    "archives": ((249, 115, 22), "\uE7B8"),
+    "other": ((148, 163, 184), "\uE10C"),
+}
+CUSTOM_STYLE = ((59, 130, 246), "\uE734")
+PALETTE = (("Violet", (139, 92, 246)), ("Blue", (59, 130, 246)), ("Sky", (56, 189, 248)),
+           ("Teal", (45, 212, 191)), ("Green", (34, 197, 94)), ("Amber", (245, 166, 35)),
+           ("Orange", (249, 115, 22)), ("Red", (239, 68, 68)), ("Pink", (236, 72, 153)),
+           ("Slate", (148, 163, 184)))
+
+
+def section_accent(group: dict) -> QColor:
+    c = group.get("color")
+    if isinstance(c, list) and len(c) == 3:
+        return QColor(*[int(v) for v in c])
+    return QColor(*SECTION_STYLE.get(group.get("id", ""), CUSTOM_STYLE)[0])
+
+
+def section_glyph(group: dict) -> str:
+    return SECTION_STYLE.get(group.get("id", ""), CUSTOM_STYLE)[1]
+
+
+def _font(pt: float, weight: QFont.Weight = QFont.Weight.Normal) -> QFont:
+    """Smooth text (the app turns antialiasing off for its pixel-art pets)."""
+    f = QFont()
+    f.setFamilies(["Segoe UI Variable Text", "Segoe UI"])
+    f.setPointSizeF(pt)
+    f.setWeight(weight)
+    f.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+    f.setHintingPreference(QFont.HintingPreference.PreferNoHinting)
+    return f
+
+
+def _glyph_font(pt: float) -> QFont:
+    f = QFont()
+    f.setFamilies(["Segoe Fluent Icons", "Segoe MDL2 Assets"])
+    f.setPointSizeF(pt)
+    f.setStyleStrategy(QFont.StyleStrategy.PreferAntialias)
+    return f
+
+
+def _alpha(c: QColor, a: int) -> QColor:
+    return QColor(c.red(), c.green(), c.blue(), max(0, min(255, int(a))))
+
+
+def _mix(a: QColor, b: QColor, t: float, alpha: int = 255) -> QColor:
+    return QColor(int(a.red() + (b.red() - a.red()) * t), int(a.green() + (b.green() - a.green()) * t),
+                  int(a.blue() + (b.blue() - a.blue()) * t), max(0, min(255, int(alpha))))
+
+
+def _ease_out(t: float) -> float:
+    t = max(0.0, min(1.0, t))
+    return 1 - (1 - t) ** 3
+
+
+def _styled_menu(parent: QWidget, acc: QColor) -> QMenu:
+    menu = QMenu(parent)
+    _style_one_menu(menu, acc)
+    return menu
+
+
+def _style_one_menu(menu: QMenu, acc: QColor):
+    menu.setWindowFlags(menu.windowFlags() | Qt.WindowType.FramelessWindowHint
+                        | Qt.WindowType.NoDropShadowWindowHint)
+    menu.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+    menu.setFont(_font(9))
+    r, g, b = acc.red(), acc.green(), acc.blue()
+    menu.setStyleSheet(f"""
+        QMenu {{ background: rgba(20, 22, 32, 246); border: 1px solid rgba(255,255,255,34);
+                 border-radius: 12px; padding: 6px; color: rgba(255,255,255,235); }}
+        QMenu::item {{ padding: 7px 28px 7px 12px; border-radius: 7px; margin: 1px 0; }}
+        QMenu::item:selected {{ background: rgba({r},{g},{b},120); color: white; }}
+        QMenu::item:disabled {{ color: rgba(255,255,255,90); }}
+        QMenu::separator {{ height: 1px; background: rgba(255,255,255,26); margin: 5px 10px; }}
+        QMenu::icon {{ padding-left: 8px; }}
+        QMenu::right-arrow {{ width: 8px; height: 8px; right: 10px; }}
+    """)
+
+
+def _style_submenus(menu: QMenu, acc: QColor):
+    for sub in menu.findChildren(QMenu):
+        _style_one_menu(sub, acc)
+
+
+def _swatch(rgb) -> QIcon:
+    pm = QPixmap(28, 28)
+    pm.fill(Qt.GlobalColor.transparent)
+    p = QPainter(pm)
+    p.setRenderHint(QPainter.RenderHint.Antialiasing)
+    p.setPen(QPen(QColor(255, 255, 255, 160), 2))
+    p.setBrush(QColor(*rgb))
+    p.drawEllipse(QRectF(4, 4, 20, 20))
+    p.end()
+    return QIcon(pm)
 
 
 def classify(path: str, is_dir: bool) -> str:
@@ -313,6 +417,35 @@ def _own_by_desktop(widget: QWidget, progman: int = 0):
         _user32.SetWindowLongPtrW(hwnd, -8, progman)
 
 
+class _ACCENT_POLICY(ctypes.Structure):
+    _fields_ = [("AccentState", ctypes.c_int), ("AccentFlags", ctypes.c_int),
+                ("GradientColor", ctypes.c_uint), ("AnimationId", ctypes.c_int)]
+
+
+class _WCA_DATA(ctypes.Structure):
+    _fields_ = [("Attribute", ctypes.c_int), ("Data", ctypes.c_void_p), ("SizeOfData", ctypes.c_size_t)]
+
+
+def _enable_glass(hwnd: int) -> bool:
+    """Windows 11: real frosted glass (acrylic blur of whatever is behind) with rounded corners.
+    Returns False where that isn't available; the section then paints its own glass."""
+    if sys.platform != "win32" or sys.getwindowsversion().build < 22000:
+        return False
+    try:
+        acc = _ACCENT_POLICY(4, 2, 0x01000000, 0)        # ACCENT_ENABLE_ACRYLICBLURBEHIND, no tint
+        data = _WCA_DATA(19, ctypes.cast(ctypes.pointer(acc), ctypes.c_void_p), ctypes.sizeof(acc))
+        if not ctypes.windll.user32.SetWindowCompositionAttribute(wt.HWND(hwnd), ctypes.byref(data)):
+            return False
+        dwm = ctypes.windll.dwmapi
+        round_ = ctypes.c_int(2)                         # DWMWCP_ROUND
+        dwm.DwmSetWindowAttribute(wt.HWND(hwnd), 33, ctypes.byref(round_), 4)
+        none = ctypes.c_uint(0xFFFFFFFE)                 # DWMWA_COLOR_NONE: we draw our own border
+        dwm.DwmSetWindowAttribute(wt.HWND(hwnd), 34, ctypes.byref(none), 4)
+        return True
+    except (AttributeError, OSError):
+        return False
+
+
 def _class_name(hwnd) -> str:
     buf = ctypes.create_unicode_buffer(64)
     _user32.GetClassNameW(hwnd, buf, 64)
@@ -412,6 +545,9 @@ class _Thumbs(QObject):
 # ── one section box ──────────────────────────────────────────────────────────
 
 class Section(QWidget):
+    """One glass box on the desktop. Everything moving in it is driven by ``_anim_tick``,
+    which runs at 60 fps only while something is still animating."""
+
     def __init__(self, mgr: "DesktopSections", gid: str):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
                          | Qt.WindowType.WindowStaysOnBottomHint)
@@ -424,7 +560,9 @@ class Section(QWidget):
         self.setAcceptDrops(True)
         self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         self.setWindowTitle("Desktop Section")
+        self.setFont(_font(9))
         self.scroll = 0.0
+        self.scroll_target = 0.0
         self.hover = -1
         self.selected: set = set()          # item keys
         self.anchor = -1
@@ -435,10 +573,33 @@ class Section(QWidget):
         self._press_item = -1
         self._peek = False                  # rolled up, opened while the mouse is over it
         self._editor: Optional[QLineEdit] = None
+        self._glass = False
+        # animation state
+        self._hover_t: Dict[str, float] = {}
+        self._press_key = ""
+        self._press_t = 0.0
+        self._bounces: Dict[str, float] = {}
+        self._ripples: List[Tuple[str, QPointF, float]] = []
+        self._win_hover_t = 0.0
+        self._hdr_hover = ""                # "roll" | "more" | ""
+        self._hdr_t = {"roll": 0.0, "more": 0.0}
+        self._full_h = 0
+        self._h_cur = 0.0
+        self._h_target = 0.0
+        self._appear_at = 0.0
+        self._last_t = time.monotonic()
+        self._anim = QTimer(self)
+        self._anim.setTimerType(Qt.TimerType.PreciseTimer)
+        self._anim.timeout.connect(self._anim_tick)
 
     def showEvent(self, e):
         super().showEvent(e)
         _own_by_desktop(self)
+        if not self._glass:
+            self._glass = _enable_glass(int(self.winId()))
+        if not e.spontaneous():
+            self._appear_at = time.monotonic()
+            self._kick()
 
     # config shortcuts
     @property
@@ -449,13 +610,18 @@ class Section(QWidget):
     def rolled(self) -> bool:
         return bool(self.group.get("rolled")) and not self._peek
 
+    @property
+    def accent(self) -> QColor:
+        return section_accent(self.group)
+
     # ── geometry ─────────────────────────────────────────────────────────────
 
     def cols(self) -> int:
-        return max(1, (self.width() - PAD * 2) // CELL_W)
+        return max(1, (self.width() - PAD * 2 + 10) // CELL_W)     # +10: sizes saved by older versions
 
     def grid_rect(self) -> QRect:
-        return QRect(PAD, TITLE_H, self.width() - PAD * 2, self.height() - TITLE_H - PAD // 2)
+        h = max(self.height(), int(self._full_h or self.height()))
+        return QRect(PAD, TITLE_H + 2, self.width() - PAD * 2, h - TITLE_H - 2 - PAD // 2)
 
     def content_height(self) -> int:
         return math.ceil(len(self.items) / self.cols()) * CELL_H
@@ -466,13 +632,13 @@ class Section(QWidget):
     def cell_rect(self, i: int) -> QRectF:
         cols, g = self.cols(), self.grid_rect()
         x0 = g.left() + (g.width() - cols * CELL_W) / 2.0
-        return QRectF(x0 + (i % cols) * CELL_W, g.top() + (i // cols) * CELL_H - self.scroll, CELL_W, CELL_H)
+        return QRectF(x0 + (i % cols) * CELL_W, g.top() + 2 + (i // cols) * CELL_H - self.scroll, CELL_W, CELL_H)
 
     def index_at(self, pos: QPointF) -> int:
-        if self.rolled or not self.grid_rect().contains(pos.toPoint()):
+        if self.rolled or self.height() <= TITLE_H + 4 or not self.grid_rect().contains(pos.toPoint()):
             return -1
         for i in range(len(self.items)):
-            if self.cell_rect(i).adjusted(4, 2, -4, -2).contains(pos):
+            if self.cell_rect(i).adjusted(5, 3, -5, -3).contains(pos):
                 return i
         return -1
 
@@ -483,126 +649,407 @@ class Section(QWidget):
         row = max(0, int((pos.y() - g.top() + self.scroll) // CELL_H))
         return max(0, min(len(self.items), row * cols + min(col, cols)))
 
-    def apply_geometry(self, rect: Optional[QRect] = None):
+    def apply_geometry(self, rect: Optional[QRect] = None, animate: bool = False):
         g = self.group
         if rect is None:
             pos, size = g.get("pos"), g.get("size")
             if not (isinstance(pos, list) and isinstance(size, list)):
                 return
             rect = QRect(int(pos[0]), int(pos[1]), int(size[0]), int(size[1]))
-        h = TITLE_H if self.rolled else rect.height()
-        self.setGeometry(rect.x(), rect.y(), rect.width(), h)
-        self.scroll = min(self.scroll, self.max_scroll())
+        self._full_h = rect.height()
+        self._h_target = float(TITLE_H if self.rolled else rect.height())
+        if animate and self.isVisible():
+            self.setGeometry(rect.x(), rect.y(), rect.width(), int(round(self._h_cur or self.height())))
+            self._kick()
+        else:
+            self._h_cur = self._h_target
+            self.setGeometry(rect.x(), rect.y(), rect.width(), int(self._h_target))
+        self.scroll = self.scroll_target = min(self.scroll_target, self.max_scroll())
 
     def set_items(self, items: List[DeskItem]):
         keys = {i.key for i in items}
         self.items = items
         self.selected &= keys
+        self.scroll_target = min(self.scroll_target, self.max_scroll())
         self.scroll = min(self.scroll, self.max_scroll())
         self.update()
+
+    def settle(self):
+        """Jump every animation to its end (used by tests and before saving sizes)."""
+        self._h_cur = self._h_target
+        if self.height() != int(self._h_target) and self._h_target:
+            self.resize(self.width(), int(self._h_target))
+        self.scroll = self.scroll_target
+        self._appear_at = 0.0
+        self._bounces.clear()
+        self._ripples.clear()
+        self._anim.stop()
+
+    # ── animation ────────────────────────────────────────────────────────────
+
+    def _kick(self):
+        self._last_t = time.monotonic()
+        if not self._anim.isActive():
+            self._anim.start(16)
+        self.update()
+
+    def _anim_tick(self):
+        now = time.monotonic()
+        dt = min(0.05, now - self._last_t)
+        self._last_t = now
+        busy = False
+
+        def approach(v, target, speed):
+            nonlocal busy
+            if abs(target - v) < 0.004:
+                return target
+            busy = True
+            return v + (target - v) * min(1.0, dt * speed)
+
+        hovered = self.items[self.hover].key if 0 <= self.hover < len(self.items) else ""
+        for k in set(self._hover_t) | ({hovered} if hovered else set()):
+            v = approach(self._hover_t.get(k, 0.0), 1.0 if k == hovered else 0.0, 13.0)
+            if v <= 0.0 and k != hovered:
+                self._hover_t.pop(k, None)
+            else:
+                self._hover_t[k] = v
+        self._press_t = approach(self._press_t, 1.0 if self._press_key else 0.0, 22.0)
+        under = self.underMouse() or self._press is not None
+        self._win_hover_t = approach(self._win_hover_t, 1.0 if under else 0.0, 9.0)
+        for name in self._hdr_t:
+            self._hdr_t[name] = approach(self._hdr_t[name], 1.0 if self._hdr_hover == name else 0.0, 14.0)
+        self.scroll = approach(self.scroll, self.scroll_target, 16.0)
+        if abs(self._h_cur - self._h_target) > 0.5:
+            self._h_cur = approach(self._h_cur, self._h_target, 14.0)
+            self.resize(self.width(), max(TITLE_H, int(round(self._h_cur))))
+            busy = True
+        elif self._h_cur != self._h_target:
+            self._h_cur = self._h_target
+            self.resize(self.width(), int(self._h_target))
+        self._bounces = {k: t for k, t in self._bounces.items() if now - t < 0.6}
+        self._ripples = [r for r in self._ripples if now - r[2] < 0.55]
+        if self._bounces or self._ripples or self.drop_index >= 0 or now - self._appear_at < 1.2:
+            busy = True
+        self.update()
+        if not busy:
+            self._anim.stop()
+
+    def _appear(self) -> float:
+        if not self._appear_at:
+            return 1.0
+        return _ease_out(min(1.0, (time.monotonic() - self._appear_at) / 0.45))
 
     # ── painting ─────────────────────────────────────────────────────────────
 
     def paintEvent(self, _e):
         p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
-        r = QRectF(self.rect()).adjusted(0.5, 0.5, -0.5, -0.5)
-        path = QPainterPath()
-        path.addRoundedRect(r, 14, 14)
-        p.fillPath(path, QColor(16, 18, 26, 150 if not self.rolled else 175))
-        drop_here = self.drop_index >= 0
-        p.setPen(QPen(QColor(130, 160, 255, 200) if drop_here else QColor(255, 255, 255, 38), 1.0))
-        p.drawPath(path)
+        p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform
+                         | QPainter.RenderHint.TextAntialiasing)
+        w, h = self.width(), self.height()
+        acc = self.accent
+        now = time.monotonic()
+        appear = self._appear()
+        hov = self._win_hover_t
+        radius = 8.0 if self._glass else 14.0
+        r = QRectF(0.5, 0.5, w - 1.0, h - 1.0)
+        shape = QPainterPath()
+        shape.addRoundedRect(r, radius, radius)
 
-        # title
-        title_r = QRectF(12, 0, self.width() - 24, TITLE_H)
-        p.setFont(QFont("Segoe UI", 9, QFont.Weight.DemiBold))
-        p.setPen(QColor(255, 255, 255, 235))
-        count = f"{len(self.items)}"
-        fm = p.fontMetrics()
-        p.drawText(title_r, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                   fm.elidedText(self.group.get("title", ""), Qt.TextElideMode.ElideRight,
-                                 int(title_r.width() - 44)))
-        p.setFont(QFont("Segoe UI", 8))
-        p.setPen(QColor(255, 255, 255, 120))
-        chevron = "▸" if self.group.get("rolled") else "▾"
-        p.drawText(title_r, Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignRight, f"{count}  {chevron}")
-        if self.rolled:
+        # glass body: dark tint over the blur, an accent glow in the top-left corner
+        a1, a2 = (105, 135) if self._glass else (205, 228)
+        body = QLinearGradient(0, 0, 0, h)
+        body.setColorAt(0.0, QColor(24, 26, 40, a1))
+        body.setColorAt(1.0, QColor(10, 11, 18, a2))
+        p.fillPath(shape, body)
+        glow = QRadialGradient(QPointF(28, 6), max(120.0, w * 0.85))
+        glow.setColorAt(0.0, _alpha(acc, int(70 + 30 * hov)))
+        glow.setColorAt(0.55, _alpha(acc, 14))
+        glow.setColorAt(1.0, _alpha(acc, 0))
+        p.fillPath(shape, glow)
+
+        # border: light on top, fading down; the accent pulses while something is dragged over
+        if self.drop_index >= 0:
+            pulse = 0.5 + 0.5 * math.sin(now * 6.0)
+            p.setPen(QPen(_alpha(acc, int(150 + 90 * pulse)), 2.0))
+            p.drawPath(shape)
+            inner = QPainterPath()
+            inner.addRoundedRect(r.adjusted(2.5, 2.5, -2.5, -2.5), radius - 2, radius - 2)
+            p.setPen(QPen(_alpha(acc, int(40 + 50 * pulse)), 4.0))
+            p.drawPath(inner)
+        else:
+            edge = QLinearGradient(0, 0, 0, h)
+            edge.setColorAt(0.0, QColor(255, 255, 255, int(70 + 50 * hov)))
+            edge.setColorAt(0.35, QColor(255, 255, 255, int(26 + 20 * hov)))
+            edge.setColorAt(1.0, QColor(255, 255, 255, int(14 + 14 * hov)))
+            p.setPen(QPen(QBrush(edge), 1.0))
+            p.setBrush(Qt.BrushStyle.NoBrush)
+            p.drawPath(shape)
+
+        p.save()
+        p.setOpacity(appear)
+        p.translate(0, (1.0 - appear) * 8.0)
+        self._paint_header(p, w, acc)
+        p.restore()
+        if h <= TITLE_H + 4:
             return
-        p.setPen(QPen(QColor(255, 255, 255, 22), 1.0))
-        p.drawLine(QPointF(12, TITLE_H - 0.5), QPointF(self.width() - 12, TITLE_H - 0.5))
 
         g = self.grid_rect()
+        layer = QImage(self.size() * self.devicePixelRatioF(), QImage.Format.Format_ARGB32_Premultiplied)
+        layer.setDevicePixelRatio(self.devicePixelRatioF())
+        layer.fill(Qt.GlobalColor.transparent)
+        lp = QPainter(layer)
+        lp.setRenderHints(p.renderHints())
+        lp.setClipRect(QRect(0, g.top(), w, min(g.height(), h - g.top() - 2)))
+        self._paint_items(lp, g, acc, now)
+        # soft fade where the list runs under the header / off the bottom
+        lp.setClipping(False)
+        lp.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
+        fade = QLinearGradient(0, g.top(), 0, min(h, g.bottom()))
+        span = max(1.0, float(min(h, g.bottom()) - g.top()))
+        top_f = min(0.5, 14.0 / span) if self.scroll > 1 else 0.0
+        bot_f = min(0.5, 18.0 / span) if self.scroll < self.max_scroll() - 1 else 0.0
+        fade.setColorAt(0.0, QColor(0, 0, 0, 0 if top_f else 255))
+        if top_f:
+            fade.setColorAt(top_f, QColor(0, 0, 0, 255))
+        if bot_f:
+            fade.setColorAt(1.0 - bot_f, QColor(0, 0, 0, 255))
+        fade.setColorAt(1.0, QColor(0, 0, 0, 0 if bot_f else 255))
+        lp.fillRect(QRect(0, g.top(), w, h - g.top()), fade)
+        lp.end()
         p.save()
-        p.setClipRect(g)
-        if not self.items:
-            p.setFont(QFont("Segoe UI", 8))
-            p.setPen(QColor(255, 255, 255, 110))
-            p.drawText(QRectF(g), Qt.AlignmentFlag.AlignCenter, "Drop files here")
-        font = QFont("Segoe UI", 8)
-        p.setFont(font)
-        fm = QFontMetrics(font)
-        dpr = self.devicePixelRatioF()
-        for i, it in enumerate(self.items):
-            c = self.cell_rect(i)
-            if c.bottom() < g.top() or c.top() > g.bottom():
-                continue
-            box = c.adjusted(4, 2, -4, -2)
-            if it.key in self.selected:
-                p.setPen(QPen(QColor(140, 170, 255, 150), 1.0))
-                p.setBrush(QColor(110, 140, 255, 70))
-                p.drawRoundedRect(box, 8, 8)
-            elif i == self.hover:
-                p.setPen(Qt.PenStyle.NoPen)
-                p.setBrush(QColor(255, 255, 255, 28))
-                p.drawRoundedRect(box, 8, 8)
-            icon_r = QRectF(c.center().x() - ICON / 2, c.top() + 6, ICON, ICON)
-            pm = self.mgr.icon_for(it, int(ICON * dpr * 1.2))
-            if pm is not None and not pm.isNull():
-                s = pm.size() / dpr
-                k = min(ICON / max(1.0, s.width()), ICON / max(1.0, s.height()), 1.25)
-                w, h = s.width() * k, s.height() * k
-                target = QRectF(icon_r.center().x() - w / 2, icon_r.bottom() - h, w, h)
-                if it.kind == "image" and self.mgr.has_thumb(it):
-                    p.setPen(Qt.PenStyle.NoPen)
-                    p.setBrush(QColor(0, 0, 0, 70))
-                    p.drawRoundedRect(target.adjusted(-1, 0, 2, 2), 3, 3)
-                p.drawPixmap(target, pm, QRectF(pm.rect()))
-                if it.kind == "image" and self.mgr.has_thumb(it):
-                    p.setPen(QPen(QColor(255, 255, 255, 200), 1.0))
-                    p.setBrush(Qt.BrushStyle.NoBrush)
-                    p.drawRect(target)
-            text_r = QRectF(c.left() + 6, c.top() + ICON + 10, c.width() - 12, 30)
-            lines = _two_lines(fm, it.label, int(text_r.width()))
-            for n, line in enumerate(lines):
-                lr = QRectF(text_r.left(), text_r.top() + n * 14, text_r.width(), 14)
-                p.setPen(QColor(0, 0, 0, 170))
-                p.drawText(lr.translated(0.8, 0.9), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, line)
-                p.setPen(QColor(255, 255, 255, 245))
-                p.drawText(lr, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, line)
-        if self.drop_index >= 0 and self.items:
-            i = self.drop_index
-            c = self.cell_rect(min(i, len(self.items) - 1))
-            x = c.left() + 2 if i < len(self.items) else c.right() - 2
-            p.setPen(QPen(QColor(140, 170, 255), 2.0))
-            p.drawLine(QPointF(x, c.top() + 6), QPointF(x, c.bottom() - 6))
+        p.setOpacity(appear)
+        p.translate(0, (1.0 - appear) * 12.0)
+        p.drawImage(0, 0, layer)
         p.restore()
 
-        # scrollbar + resize grip
+        # scrollbar + resize grip fade in with the mouse
         ms = self.max_scroll()
-        if ms > 0:
-            track = g.height()
-            bar = max(24.0, track * g.height() / (g.height() + ms))
-            y = g.top() + (track - bar) * (self.scroll / ms)
+        vis_h = min(g.height(), h - g.top() - 4)
+        if ms > 0 and vis_h > 30:
+            bar = max(26.0, vis_h * vis_h / (vis_h + ms))
+            y = g.top() + (vis_h - bar) * (self.scroll / ms)
             p.setPen(Qt.PenStyle.NoPen)
-            p.setBrush(QColor(255, 255, 255, 60))
-            p.drawRoundedRect(QRectF(self.width() - 6, y, 3, bar), 1.5, 1.5)
-        if self.underMouse():
-            p.setPen(QPen(QColor(255, 255, 255, 90), 1.2))
-            w, h = self.width(), self.height()
-            for d in (4, 8):
-                p.drawLine(QPointF(w - 4 - d, h - 4), QPointF(w - 4, h - 4 - d))
+            p.setBrush(QColor(255, 255, 255, int(10 + 18 * hov)))
+            p.drawRoundedRect(QRectF(w - 7, g.top() + 2, 3.0, vis_h - 4), 1.5, 1.5)
+            p.setBrush(_mix(acc, QColor(255, 255, 255), 0.35, int(70 + 130 * hov)))
+            p.drawRoundedRect(QRectF(w - 7, y, 3.0, bar), 1.5, 1.5)
+        if hov > 0.02:
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(255, 255, 255, int(130 * hov)))
+            for dx, dy in ((6, 6), (10, 6), (6, 10), (14, 6), (10, 10), (6, 14)):
+                p.drawEllipse(QPointF(w - dx, h - dy), 1.1, 1.1)
+
+    def _paint_header(self, p: QPainter, w: int, acc: QColor):
+        style_glyph = section_glyph(self.group)
+        badge = QRectF(12, (TITLE_H - 26) / 2.0, 26, 26)
+        # glow behind the badge
+        halo = QRadialGradient(badge.center(), 24)
+        halo.setColorAt(0.0, _alpha(acc, 110))
+        halo.setColorAt(1.0, _alpha(acc, 0))
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(halo)
+        p.drawEllipse(badge.center(), 24, 24)
+        bg = QLinearGradient(badge.topLeft(), badge.bottomRight())
+        bg.setColorAt(0.0, _mix(acc, QColor(255, 255, 255), 0.28))
+        bg.setColorAt(1.0, _mix(acc, QColor(0, 0, 0), 0.25))
+        p.setBrush(bg)
+        p.drawRoundedRect(badge, 8, 8)
+        p.setPen(QPen(QColor(255, 255, 255, 70), 1.0))
+        p.setBrush(Qt.BrushStyle.NoBrush)
+        p.drawRoundedRect(badge.adjusted(0.5, 0.5, -0.5, -0.5), 7.5, 7.5)
+        p.setFont(_glyph_font(11))
+        p.setPen(QColor(255, 255, 255))
+        p.drawText(badge, Qt.AlignmentFlag.AlignCenter, style_glyph)
+
+        # title + count pill
+        p.setFont(_font(10, QFont.Weight.DemiBold))
+        fm = p.fontMetrics()
+        count = str(len(self.items))
+        pill_font = _font(7.5, QFont.Weight.Bold)
+        pill_w = QFontMetrics(pill_font).horizontalAdvance(count) + 14
+        room = w - 46 - 72 - pill_w
+        title = fm.elidedText(self.group.get("title", ""), Qt.TextElideMode.ElideRight, max(30, room))
+        tx = 46.0
+        p.setPen(QColor(0, 0, 0, 120))
+        p.drawText(QRectF(tx + 0.6, 0.8, room + 10, TITLE_H), Qt.AlignmentFlag.AlignVCenter, title)
+        p.setPen(QColor(255, 255, 255, 245))
+        p.drawText(QRectF(tx, 0, room + 10, TITLE_H), Qt.AlignmentFlag.AlignVCenter, title)
+        px = tx + fm.horizontalAdvance(title) + 8
+        pill = QRectF(px, TITLE_H / 2.0 - 9, pill_w, 18)
+        p.setPen(QPen(_alpha(acc, 120), 1.0))
+        p.setBrush(_alpha(acc, 55))
+        p.drawRoundedRect(pill, 9, 9)
+        p.setFont(pill_font)
+        p.setPen(_mix(acc, QColor(255, 255, 255), 0.6))
+        p.drawText(pill, Qt.AlignmentFlag.AlignCenter, count)
+
+        # header buttons: roll (chevron) always faintly there, "more" appears on hover
+        roll_r, more_r = self._hdr_rects()
+        hov = self._win_hover_t
+        for name, rect, glyph, base in (("more", more_r, "", 0.0), ("roll", roll_r, "", 0.45)):
+            t = self._hdr_t[name]
+            vis = max(base, hov)
+            if vis <= 0.02:
+                continue
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(QColor(255, 255, 255, int(30 * t * vis)))
+            p.drawRoundedRect(rect, 7, 7)
+            p.save()
+            p.translate(rect.center())
+            if name == "roll":
+                p.rotate(-90.0 * self._roll_progress())
+            p.setFont(_glyph_font(9))
+            p.setPen(QColor(255, 255, 255, int((150 + 100 * t) * vis)))
+            p.drawText(QRectF(-12, -12, 24, 24), Qt.AlignmentFlag.AlignCenter, glyph)
+            p.restore()
+
+        # accent divider under the header
+        if self.height() > TITLE_H + 2:
+            line = QLinearGradient(12, 0, w - 12, 0)
+            line.setColorAt(0.0, _alpha(acc, 150))
+            line.setColorAt(0.45, QColor(255, 255, 255, 26))
+            line.setColorAt(1.0, QColor(255, 255, 255, 0))
+            p.setPen(QPen(QBrush(line), 1.0))
+            p.drawLine(QPointF(12, TITLE_H - 0.5), QPointF(w - 12, TITLE_H - 0.5))
+
+    def _roll_progress(self) -> float:
+        full = max(TITLE_H + 1.0, float(self._full_h or self.height()))
+        return max(0.0, min(1.0, 1.0 - (self._h_cur - TITLE_H) / (full - TITLE_H)))
+
+    def _hdr_rects(self) -> Tuple[QRectF, QRectF]:
+        w = self.width()
+        top = (TITLE_H - 26) / 2.0
+        return QRectF(w - 36, top, 26, 26), QRectF(w - 64, top, 26, 26)
+
+    def _paint_items(self, p: QPainter, g: QRect, acc: QColor, now: float):
+        if not self.items:
+            box = QRectF(g).adjusted(6, 8, -6, -8)
+            pen = QPen(_alpha(acc, 120), 1.4, Qt.PenStyle.DashLine)
+            pen.setDashPattern([4, 4])
+            p.setPen(pen)
+            p.setBrush(_alpha(acc, 16 if self.drop_index < 0 else 40))
+            p.drawRoundedRect(box, 12, 12)
+            p.setFont(_glyph_font(16))
+            p.setPen(_mix(acc, QColor(255, 255, 255), 0.4))
+            p.drawText(QRectF(box.left(), box.center().y() - 26, box.width(), 26),
+                       Qt.AlignmentFlag.AlignCenter, "")
+            p.setFont(_font(8.5))
+            p.setPen(QColor(255, 255, 255, 160))
+            p.drawText(QRectF(box.left(), box.center().y() + 2, box.width(), 20),
+                       Qt.AlignmentFlag.AlignCenter, "Drop files here")
+            return
+        label_font = _font(8.5)
+        fm = QFontMetrics(label_font)
+        dpr = self.devicePixelRatioF()
+        appear_age = now - self._appear_at if self._appear_at else 99.0
+        for i, it in enumerate(self.items):
+            c = self.cell_rect(i)
+            if c.bottom() < g.top() - 4 or c.top() > g.bottom() + 4:
+                continue
+            k = it.key
+            # cascade in when the section appears
+            fade_in = 1.0
+            if appear_age < 1.2:
+                fade_in = _ease_out(max(0.0, min(1.0, (appear_age - 0.10 - min(i, 30) * 0.022) / 0.30)))
+                if fade_in <= 0.0:
+                    continue
+            hv = self._hover_t.get(k, 0.0)
+            sel = k in self.selected
+            press = self._press_t if k == self._press_key else 0.0
+            p.save()
+            p.setOpacity(fade_in)
+            if fade_in < 1.0:
+                p.translate(0, (1.0 - fade_in) * 10.0)
+            tile = c.adjusted(5, 3, -5, -3)
+            if sel:
+                fill = QLinearGradient(tile.topLeft(), tile.bottomLeft())
+                fill.setColorAt(0.0, _alpha(acc, 105))
+                fill.setColorAt(1.0, _alpha(acc, 55))
+                p.setPen(QPen(_alpha(acc, 60), 4.0))
+                p.setBrush(Qt.BrushStyle.NoBrush)
+                p.drawRoundedRect(tile.adjusted(-1, -1, 1, 1), 11, 11)
+                p.setPen(QPen(_mix(acc, QColor(255, 255, 255), 0.35, 220), 1.0))
+                p.setBrush(fill)
+                p.drawRoundedRect(tile, 10, 10)
+            elif hv > 0.01:
+                fill = QLinearGradient(tile.topLeft(), tile.bottomLeft())
+                fill.setColorAt(0.0, QColor(255, 255, 255, int(34 * hv)))
+                fill.setColorAt(1.0, QColor(255, 255, 255, int(12 * hv)))
+                p.setPen(QPen(QColor(255, 255, 255, int(46 * hv)), 1.0))
+                p.setBrush(fill)
+                p.drawRoundedRect(tile, 10, 10)
+            # ripple from a click
+            for rk, rpos, rt in self._ripples:
+                if rk == k:
+                    t = (now - rt) / 0.55
+                    clip = QPainterPath()
+                    clip.addRoundedRect(tile, 10, 10)
+                    p.save()
+                    p.setClipPath(clip, Qt.ClipOperation.IntersectClip)
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(_alpha(_mix(acc, QColor(255, 255, 255), 0.5), int(110 * (1 - t))))
+                    p.drawEllipse(rpos, 8 + 70 * _ease_out(t), 8 + 70 * _ease_out(t))
+                    p.restore()
+            # icon: lifts and grows on hover, dips when pressed, bounces when opened
+            bounce = 0.0
+            if k in self._bounces:
+                bt = now - self._bounces[k]
+                bounce = math.exp(-bt * 7.0) * math.sin(bt * 22.0)
+            lift = -3.5 * hv - 6.0 * max(0.0, bounce)
+            scale = 1.0 + 0.09 * hv - 0.07 * press + 0.12 * bounce
+            icx, icy = c.center().x(), c.top() + 10 + ICON / 2.0
+            if hv > 0.01 or sel:
+                halo = QRadialGradient(QPointF(icx, icy), ICON * 0.9)
+                halo.setColorAt(0.0, _alpha(acc, int(95 * max(hv, 0.6 if sel else 0.0))))
+                halo.setColorAt(1.0, _alpha(acc, 0))
+                p.setPen(Qt.PenStyle.NoPen)
+                p.setBrush(halo)
+                p.drawEllipse(QPointF(icx, icy), ICON * 0.9, ICON * 0.9)
+            shadow = QRadialGradient(QPointF(icx, icy + ICON / 2.0 + 3), ICON * 0.45)
+            shadow.setColorAt(0.0, QColor(0, 0, 0, int(90 - 30 * hv)))
+            shadow.setColorAt(1.0, QColor(0, 0, 0, 0))
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(shadow)
+            p.drawEllipse(QPointF(icx, icy + ICON / 2.0 + 3), ICON * 0.45 * (1 - 0.15 * hv), 4.0)
+            pm = self.mgr.icon_for(it, int(ICON * dpr * 1.25))
+            if pm is not None and not pm.isNull():
+                s = pm.size() / dpr
+                fit = min(ICON / max(1.0, s.width()), ICON / max(1.0, s.height()), 1.3)
+                iw, ih = s.width() * fit * scale, s.height() * fit * scale
+                target = QRectF(icx - iw / 2, icy + ICON / 2.0 - ih + lift, iw, ih)
+                thumb = it.kind == "image" and self.mgr.has_thumb(it)
+                if thumb:
+                    frame = QPainterPath()
+                    frame.addRoundedRect(target, 4, 4)
+                    p.save()
+                    p.setClipPath(frame, Qt.ClipOperation.IntersectClip)
+                    p.drawPixmap(target, pm, QRectF(pm.rect()))
+                    p.restore()
+                    p.setPen(QPen(QColor(255, 255, 255, 210), 1.2))
+                    p.setBrush(Qt.BrushStyle.NoBrush)
+                    p.drawPath(frame)
+                else:
+                    p.drawPixmap(target, pm, QRectF(pm.rect()))
+            # label
+            p.setFont(label_font)
+            text_r = QRectF(c.left() + 5, c.top() + ICON + 15, c.width() - 10, 30)
+            for n, line in enumerate(_two_lines(fm, it.label, int(text_r.width()))):
+                lr = QRectF(text_r.left(), text_r.top() + n * 14, text_r.width(), 14)
+                p.setPen(QColor(0, 0, 0, 190))
+                p.drawText(lr.translated(0.7, 1.0), Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, line)
+                p.setPen(QColor(255, 255, 255, 250 if (sel or hv > 0.5) else 232))
+                p.drawText(lr, Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignTop, line)
+            p.restore()
+        # insertion caret while dragging
+        if self.drop_index >= 0:
+            i = self.drop_index
+            c = self.cell_rect(min(i, len(self.items) - 1))
+            x = c.left() + 3 if i < len(self.items) else c.right() - 3
+            pulse = 0.5 + 0.5 * math.sin(now * 8.0)
+            p.setPen(QPen(_alpha(acc, int(60 + 60 * pulse)), 7.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawLine(QPointF(x, c.top() + 10), QPointF(x, c.bottom() - 12))
+            p.setPen(QPen(_mix(acc, QColor(255, 255, 255), 0.3), 3.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+            p.drawLine(QPointF(x, c.top() + 10), QPointF(x, c.bottom() - 12))
 
     # ── mouse ────────────────────────────────────────────────────────────────
 
@@ -617,7 +1064,17 @@ class Section(QWidget):
                 i = self.index_at(pos)
                 if i >= 0 and self.items[i].key not in self.selected:
                     self.selected = {self.items[i].key}
-                    self.update()
+                    self._kick()
+            return
+        roll_r, more_r = self._hdr_rects()
+        if roll_r.contains(pos):
+            self.mgr.set_rolled(self.gid, not self.group.get("rolled"))
+            return
+        if more_r.contains(pos) and self._win_hover_t > 0.3:
+            menu = _styled_menu(self, self.accent)
+            self.mgr.populate_section_menu(menu, self)
+            _style_submenus(menu, self.accent)
+            menu.exec(self.mapToGlobal(more_r.bottomLeft().toPoint() + QPoint(0, 4)))
             return
         self._press = e.globalPosition().toPoint()
         self._press_geo = self.geometry()
@@ -634,26 +1091,33 @@ class Section(QWidget):
             if i < 0:
                 if not ctrl:
                     self.selected.clear()
-            elif shift and self.anchor >= 0:
-                lo, hi = sorted((self.anchor, i))
-                self.selected = {self.items[n].key for n in range(lo, hi + 1)}
-            elif ctrl:
-                self.selected ^= {self.items[i].key}
-                self.anchor = i
-            elif self.items[i].key not in self.selected:
-                self.selected = {self.items[i].key}
-                self.anchor = i
+            else:
+                self._press_key = self.items[i].key
+                self._ripples.append((self.items[i].key, QPointF(pos), time.monotonic()))
+                if shift and self.anchor >= 0:
+                    lo, hi = sorted((self.anchor, i))
+                    self.selected = {self.items[n].key for n in range(lo, hi + 1)}
+                elif ctrl:
+                    self.selected ^= {self.items[i].key}
+                    self.anchor = i
+                elif self.items[i].key not in self.selected:
+                    self.selected = {self.items[i].key}
+                    self.anchor = i
             self.mgr.clear_other_selections(self)
-            self.update()
+        self._kick()
 
     def mouseMoveEvent(self, e):
         pos = e.position()
         if self._press is None:
             i = self.index_at(pos)
-            if i != self.hover:
-                self.hover = i
-                self.update()
-            if pos.y() < TITLE_H:
+            roll_r, more_r = self._hdr_rects()
+            hdr = "roll" if roll_r.contains(pos) else ("more" if more_r.contains(pos) else "")
+            if i != self.hover or hdr != self._hdr_hover:
+                self.hover, self._hdr_hover = i, hdr
+                self._kick()
+            if hdr:
+                self.setCursor(Qt.CursorShape.PointingHandCursor)
+            elif pos.y() < TITLE_H:
                 self.setCursor(Qt.CursorShape.SizeAllCursor)
             elif self._in_grip(pos):
                 self.setCursor(Qt.CursorShape.SizeFDiagCursor)
@@ -668,60 +1132,75 @@ class Section(QWidget):
             w = max(PAD * 2 + CELL_W, self._press_geo.width() + delta.x())
             h = max(TITLE_H + CELL_H + PAD, self._press_geo.height() + delta.y())
             self.resize(w, h)
-            self.scroll = min(self.scroll, self.max_scroll())
+            self._full_h = self._h_cur = self._h_target = h
+            self.scroll = self.scroll_target = min(self.scroll_target, self.max_scroll())
         elif self._press_mode == "item" and self._press_item >= 0 and delta.manhattanLength() > 6:
             self._press = None
+            self._press_key = ""
             self._start_drag()
 
     def mouseReleaseEvent(self, e):
+        self._press_key = ""
         if self._press is None:
+            self._kick()
             return
         mode, moved = self._press_mode, self.geometry() != self._press_geo
         self._press = None
         if mode == "resize" and moved:
             cols = max(1, round((self.width() - PAD * 2) / CELL_W))
             rows = max(1, round((self.height() - TITLE_H - PAD) / CELL_H))
-            self.resize(PAD * 2 + cols * CELL_W, TITLE_H + PAD + rows * CELL_H + PAD // 2)
+            h = TITLE_H + PAD + rows * CELL_H + PAD // 2
+            self.resize(PAD * 2 + cols * CELL_W, h)
+            self._full_h = self._h_cur = self._h_target = h
         if mode in ("move", "resize") and moved:
             self.mgr.remember_geometry(self)
         elif mode == "item" and self._press_item >= 0 and not (
                 e.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.ShiftModifier)):
             self.selected = {self.items[self._press_item].key}
-            self.update()
+        self._kick()
 
     def mouseDoubleClickEvent(self, e):
         pos = e.position()
+        roll_r, more_r = self._hdr_rects()
+        if roll_r.contains(pos) or more_r.contains(pos):
+            return
         if pos.y() < TITLE_H:
             self.mgr.set_rolled(self.gid, not self.group.get("rolled"))
             return
         i = self.index_at(pos)
         if i >= 0:
+            self._bounces[self.items[i].key] = time.monotonic()
+            self._kick()
             self.mgr.open_items([self.items[i]])
 
     def wheelEvent(self, e):
         if self.rolled:
             return
-        self.scroll = max(0.0, min(self.max_scroll(), self.scroll - e.angleDelta().y() * 0.5))
-        self.hover = self.index_at(e.position())
-        self.update()
+        self.scroll_target = max(0.0, min(self.max_scroll(), self.scroll_target - e.angleDelta().y() * 0.6))
+        self.hover = -1
+        self._kick()
 
     def enterEvent(self, e):
         if self.group.get("rolled") and not self._peek:
             self._peek = True               # rolled up: open while the mouse is over it
-            self.apply_geometry()
-        self.update()
+            self.apply_geometry(animate=True)
+        self._kick()
 
     def leaveEvent(self, e):
         self.hover = -1
+        self._hdr_hover = ""
         if self._peek and self._editor is None and not self.rect().contains(self.mapFromGlobal(QCursor.pos())):
             self._peek = False
-            self.apply_geometry()
-        self.update()
+            self.apply_geometry(animate=True)
+        self._kick()
 
     def keyPressEvent(self, e):
         k = e.key()
         sel = self.selected_items()
         if k in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and sel:
+            for it in sel:
+                self._bounces[it.key] = time.monotonic()
+            self._kick()
             self.mgr.open_items(sel)
         elif k == Qt.Key.Key_Delete and sel:
             self.mgr.delete_items(sel)
@@ -729,14 +1208,14 @@ class Section(QWidget):
             self.start_rename(sel[0])
         elif k == Qt.Key.Key_A and e.modifiers() & Qt.KeyboardModifier.ControlModifier:
             self.selected = {i.key for i in self.items}
-            self.update()
+            self._kick()
         elif k == Qt.Key.Key_C and e.modifiers() & Qt.KeyboardModifier.ControlModifier and sel:
             md = QMimeData()
-            md.setUrls([QUrl.fromLocalFile(i.path) for i in sel])
+            md.setUrls([QUrl.fromLocalFile(i.path) for i in sel if i.kind != "system"])
             QGuiApplication.clipboard().setMimeData(md)
         elif k == Qt.Key.Key_Escape:
             self.selected.clear()
-            self.update()
+            self._kick()
         else:
             super().keyPressEvent(e)
 
@@ -756,37 +1235,64 @@ class Section(QWidget):
         md.setData(MIME_ITEMS, "\n".join(i.path for i in sel).encode("utf-8"))
         drag = QDrag(self)
         drag.setMimeData(md)
-        pm = self.mgr.icon_for(sel[0], ICON)
-        if pm is not None and not pm.isNull():
-            pm = pm.scaled(ICON, ICON, Qt.AspectRatioMode.KeepAspectRatio,
-                           Qt.TransformationMode.SmoothTransformation)
-            drag.setPixmap(pm)
-            drag.setHotSpot(QPoint(pm.width() // 2, pm.height() // 2))
+        drag.setPixmap(self._drag_pixmap(sel))
+        drag.setHotSpot(QPoint(28, 28))
         drag.exec(Qt.DropAction.CopyAction | Qt.DropAction.MoveAction | Qt.DropAction.LinkAction,
                   Qt.DropAction.MoveAction)
         self.mgr.refresh_soon()
+
+    def _drag_pixmap(self, sel: List[DeskItem]) -> QPixmap:
+        """The dragged icons as a little fanned stack, with a count badge for several."""
+        dpr = self.devicePixelRatioF()
+        pm = QPixmap(int(84 * dpr), int(72 * dpr))
+        pm.setDevicePixelRatio(dpr)
+        pm.fill(Qt.GlobalColor.transparent)
+        p = QPainter(pm)
+        p.setRenderHints(QPainter.RenderHint.Antialiasing | QPainter.RenderHint.SmoothPixmapTransform
+                         | QPainter.RenderHint.TextAntialiasing)
+        for n, it in enumerate(reversed(sel[:3])):
+            icon = self.mgr.icon_for(it, int(ICON * dpr * 1.25))
+            if icon is None or icon.isNull():
+                continue
+            p.save()
+            p.translate(28, 30)
+            p.rotate((len(sel[:3]) - 1 - n) * -7.0)
+            p.setOpacity(0.92)
+            p.drawPixmap(QRectF(-22, -22, 44, 44), icon, QRectF(icon.rect()))
+            p.restore()
+        if len(sel) > 1:
+            acc = self.accent
+            badge = QRectF(44, 4, 28, 20)
+            p.setPen(Qt.PenStyle.NoPen)
+            p.setBrush(acc)
+            p.drawRoundedRect(badge, 10, 10)
+            p.setFont(_font(8, QFont.Weight.Bold))
+            p.setPen(QColor(255, 255, 255))
+            p.drawText(badge, Qt.AlignmentFlag.AlignCenter, str(len(sel)))
+        p.end()
+        return pm
 
     def dragEnterEvent(self, e):
         md = e.mimeData()
         if md.hasFormat(MIME_ITEMS) or (md.hasUrls() and any(u.isLocalFile() for u in md.urls())):
             e.acceptProposedAction()
             self.drop_index = self.insert_index_at(e.position())
-            self.update()
+            self._kick()
 
     def dragMoveEvent(self, e):
         e.acceptProposedAction()
         g = self.grid_rect()
         y = e.position().y()
-        if y < g.top() + 18:
-            self.scroll = max(0.0, self.scroll - 6)
-        elif y > g.bottom() - 18:
-            self.scroll = min(self.max_scroll(), self.scroll + 6)
+        if y < g.top() + 20:
+            self.scroll_target = max(0.0, self.scroll_target - 10)
+        elif y > min(self.height(), g.bottom()) - 20:
+            self.scroll_target = min(self.max_scroll(), self.scroll_target + 10)
         self.drop_index = self.insert_index_at(e.position())
-        self.update()
+        self._kick()
 
     def dragLeaveEvent(self, _e):
         self.drop_index = -1
-        self.update()
+        self._kick()
 
     def dropEvent(self, e):
         index = self.insert_index_at(e.position())
@@ -795,14 +1301,18 @@ class Section(QWidget):
         target = self.index_at(e.position())
         if target >= 0 and self.items[target].is_recycle_bin:     # dropped on the Recycle Bin
             paths = [u.toLocalFile() for u in md.urls() if u.isLocalFile()]
+            self._bounces[self.items[target].key] = time.monotonic()
             _run_in_thread(shell_file_op, FO_DELETE, paths, done=lambda: QTimer.singleShot(0, self.mgr.refresh_soon))
             e.setDropAction(Qt.DropAction.LinkAction)
             e.accept()
-            self.update()
+            self._kick()
             return
         if md.hasFormat(MIME_ITEMS):
             paths = bytes(md.data(MIME_ITEMS)).decode("utf-8").splitlines()
             self.mgr.move_to_section(paths, self.gid, index)
+            for k in (p.lower() if p.lower().startswith("shell:::") else os.path.normcase(os.path.normpath(p))
+                      for p in paths):
+                self._bounces[k] = time.monotonic()
             e.setDropAction(Qt.DropAction.LinkAction)     # nothing for the source to delete
             e.accept()
         else:
@@ -811,24 +1321,28 @@ class Section(QWidget):
                 e.modifiers() & Qt.KeyboardModifier.ControlModifier)
             self.mgr.bring_onto_desktop(paths, self.gid, copy)
             e.acceptProposedAction()
-        self.update()
+        self._kick()
 
     # ── rename (items and the title) ─────────────────────────────────────────
 
     def start_rename(self, item: Optional[DeskItem] = None):
         self._close_editor(commit=False)
         ed = QLineEdit(self)
-        ed.setStyleSheet("QLineEdit { background: rgba(20,22,32,235); color: white; border: 1px solid "
-                         "rgba(140,170,255,200); border-radius: 6px; padding: 2px 6px; font: 9pt 'Segoe UI'; }")
+        ed.setFont(_font(9))
+        acc = self.accent
+        ed.setStyleSheet("QLineEdit { background: rgba(18,20,30,240); color: white; border: 1px solid "
+                         f"rgba({acc.red()},{acc.green()},{acc.blue()},220); border-radius: 7px; "
+                         "padding: 2px 7px; selection-background-color: "
+                         f"rgba({acc.red()},{acc.green()},{acc.blue()},170); }}")
         if item is None:
             ed.setText(self.group.get("title", ""))
-            ed.setGeometry(8, 4, self.width() - 16, TITLE_H - 8)
+            ed.setGeometry(42, 7, self.width() - 112, TITLE_H - 14)
             ed.selectAll()
         else:
             i = self.items.index(item)
             c = self.cell_rect(i)
-            ed.setText(item.name if not item.is_dir else item.name)
-            ed.setGeometry(int(c.left()) - 10, int(c.top() + ICON + 8), int(c.width()) + 20, 24)
+            ed.setText(item.name)
+            ed.setGeometry(int(c.left()) - 8, int(c.top() + ICON + 12), int(c.width()) + 16, 26)
             stem = os.path.splitext(item.name)[0] if not item.is_dir else item.name
             ed.setSelection(0, len(stem))
         ed.setProperty("target", item.path if item else "")
@@ -867,12 +1381,13 @@ class Section(QWidget):
     def contextMenuEvent(self, e):
         pos = QPointF(e.pos())
         i = self.index_at(pos)
-        menu = QMenu(self)
+        menu = _styled_menu(self, self.accent)
         if i >= 0:
             sel = self.selected_items() or [self.items[i]]
             self.mgr.populate_item_menu(menu, self, sel)
         else:
             self.mgr.populate_section_menu(menu, self)
+        _style_submenus(menu, self.accent)
         menu.exec(e.globalPos())
 
 
@@ -1124,8 +1639,7 @@ class DesktopSections(QObject):
     def remember_geometry(self, sec: Section):
         g = self.group(sec.gid)
         g["pos"] = [sec.x(), sec.y()]
-        if not sec.rolled:
-            g["size"] = [sec.width(), sec.height()]
+        g["size"] = [sec.width(), int(sec._full_h or sec.height())]
         self.save()
 
     # ── icons ────────────────────────────────────────────────────────────────
@@ -1306,8 +1820,17 @@ class DesktopSections(QObject):
         sec = self.sections.get(gid)
         if sec is not None:
             sec._peek = False
-            sec.apply_geometry()
-            sec.update()
+            sec.apply_geometry(animate=True)
+
+    def set_color(self, gid: str, rgb):
+        g = self.group(gid)
+        if rgb is None:
+            g.pop("color", None)
+        else:
+            g["color"] = list(rgb)
+        self.save()
+        if gid in self.sections:
+            self.sections[gid]._kick()
 
     def reset(self):
         """Back to the automatic sections (your own sections and moves are forgotten)."""
@@ -1382,6 +1905,17 @@ class DesktopSections(QObject):
             sort.addAction(a)
         menu.addAction("Unroll" if g.get("rolled") else "Roll Up (double-click title)",
                        lambda: self.set_rolled(sec.gid, not g.get("rolled")))
+        colors = menu.addMenu("Color")
+        current = section_accent(g)
+        for name, rgb in PALETTE:
+            a = QAction(_swatch(rgb), name, colors)
+            a.setCheckable(True)
+            a.setChecked((current.red(), current.green(), current.blue()) == rgb)
+            a.triggered.connect(lambda _=False, c=rgb: self.set_color(sec.gid, c))
+            colors.addAction(a)
+        if "color" in g:
+            colors.addSeparator()
+            colors.addAction("Default", lambda: self.set_color(sec.gid, None))
         menu.addSeparator()
         menu.addAction("New Folder Here", lambda: self.new_folder(sec.gid))
         menu.addAction("New Section", lambda: self.new_section(sec.pos() + QPoint(sec.width() + GAP, 0)))

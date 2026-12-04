@@ -160,9 +160,11 @@ class ManagerTests(unittest.TestCase):
         first = sec.cell_rect(0).center()
         self.assertEqual(sec.index_at(first), 0)
         m.set_rolled("documents", True)
+        sec.settle()                                  # skip the roll-up animation
         self.assertEqual(sec.height(), self.ds.TITLE_H)
         self.assertEqual(sec.index_at(QPointF(first)), -1)
         m.set_rolled("documents", False)
+        sec.settle()
         self.assertGreater(sec.height(), self.ds.TITLE_H)
 
     @unittest.skipUnless(sys.platform == "win32", "uses Windows' own file operations")
