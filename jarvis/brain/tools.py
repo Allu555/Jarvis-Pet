@@ -530,6 +530,21 @@ TOOL_SCHEMAS: list[dict] = [
         },
     },
     {
+        "name": "set_live_wallpaper",
+        "description": (
+            "Set an animated (live) wallpaper that plays behind the desktop icons, or control it. "
+            "source can be a video/GIF file path, a folder of videos, one of the built-in scenes "
+            "(aurora, nebula, synthwave, bokeh, starfield, ocean), or one of: on, off, pause, resume, next."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string", "description": "Video/GIF/folder path, scene name, or on/off/pause/resume/next."}
+            },
+            "required": ["source"],
+        },
+    },
+    {
         "name": "drag_with_description",
         "description": "Drag an item from one location to another using natural language descriptions (e.g. 'file from Downloads to Desktop', 'email to trash').",
         "input_schema": {
@@ -924,6 +939,7 @@ def dispatch_tool(
             return _open_and_write(app, topic, content, _announce)
 
         if tool_name in ["set_wallpaper", "change_desktop_wallpaper"]:
+            import os
             from tools.wallpaper import set_desktop_wallpaper, pick_and_set_wallpaper
             path = tool_input.get("image_path", "").strip() if tool_input else ""
             _announce("Updating desktop wallpaper…")
@@ -933,6 +949,9 @@ def dispatch_tool(
             else:
                 chosen = pick_and_set_wallpaper()
                 return f"Wallpaper updated to {chosen}." if chosen else "Wallpaper selection cancelled."
+
+        if tool_name == "set_live_wallpaper":
+            return _live_wallpaper_tool(tool_input or {})
 
         if tool_name in ("add_todo", "list_todos", "complete_todo"):
             return _todo_tool(tool_name, tool_input)
@@ -1022,6 +1041,21 @@ def _routine_tool(tool_name, tool_input, speak_fn, listen_fn, memory, status_fn)
             speak_fn(str(result))
         done += 1
     return f"That's your {name} routine done, sir." if done else f"None of the {name} routine steps could run."
+
+
+# ─── Live wallpaper (settings file shared with the pet app) ────────────────────
+
+def _live_wallpaper_tool(tool_input: dict) -> str:
+    """JARVIS runs in its own process, so it edits the shared settings file;
+    the pet app picks the change up within a couple of seconds."""
+    import os
+    import sys
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    if root not in sys.path:
+        sys.path.append(root)
+    import live_wallpaper_store
+    _ok, message = live_wallpaper_store.request(str(tool_input.get("source", "")))
+    return message
 
 
 # ─── To-do list (shared JSON store with the Origin Island) ─────────────────────

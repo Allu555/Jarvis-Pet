@@ -1083,6 +1083,14 @@ class LionWindow(QWidget):
         wallpaper_action.triggered.connect(self._change_wallpaper_action)
         menu.addAction(wallpaper_action)
 
+        try:
+            import live_wallpaper
+            live_mgr = live_wallpaper.manager()
+        except Exception:
+            live_mgr = None
+        if live_mgr is not None:
+            live_mgr.populate_menu(menu.addMenu("Live Wallpaper 🎬"))
+
         settings_action = QAction("Settings… ⚙️", self)
         settings_action.triggered.connect(self._open_settings)
         menu.addAction(settings_action)

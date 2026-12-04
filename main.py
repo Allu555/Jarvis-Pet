@@ -105,6 +105,8 @@ def main():
         island.show()
         import desktop_widgets
         desktop_widgets.install()   # clock / now-playing widgets + Lock Clock
+        import live_wallpaper
+        live_wallpaper.install()    # video / animated wallpaper behind the icons
         sys.exit(app.exec())
 
     startup.sync_startup(settings.start_with_windows)
@@ -143,6 +145,10 @@ def main():
     # Desktop clock / now-playing widgets and the full-screen Lock Clock
     import desktop_widgets
     desktop_widgets.install()
+
+    # Live (video / animated) wallpaper behind the desktop icons
+    import live_wallpaper
+    live_wallpaper.install()
 
     def _trim_working_set():
         gc.collect()

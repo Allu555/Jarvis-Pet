@@ -121,6 +121,14 @@ class PetTray(QSystemTrayIcon):
             lock.triggered.connect(dw.show_lock_clock)
             m.addAction(lock)
             dw.populate_menu(m.addMenu("Desktop Widgets 🧩"))
+        try:
+            import live_wallpaper
+            lw = live_wallpaper.manager()
+        except Exception:
+            lw = None
+        if lw is not None:
+            lw.populate_menu(m.addMenu("Live Wallpaper 🎬"))
+        if dw is not None or lw is not None:
             m.addSeparator()
         settings = QAction("Settings… ⚙️", m)
         settings.triggered.connect(lambda: self._primary._open_settings())

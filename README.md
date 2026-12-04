@@ -113,6 +113,23 @@ Floating interactive top-notch overlay inspired by modern mobile dynamic islands
 
 ---
 
+### 🎬 4. Live Wallpaper
+Videos, GIFs or animated scenes play **behind your desktop icons**. Open it from **Right-click a pet → Live Wallpaper 🎬** or the tray menu.
+
+- **Your videos and GIFs**: mp4, webm, mkv, mov, avi, wmv, m4v and gif.
+  - Pick a file, or drop videos into the wallpaper folder (**My Videos → Open Wallpaper Folder…**, which is `%APPDATA%\PixelPet\live_wallpapers`) and choose them from the menu.
+  - The other videos in the same folder form a playlist: **Next ⏭**, **Shuffle**, and **Change Wallpaper Every** 5–60 minutes.
+- **Six built-in animated scenes** that need no files: Aurora Night, Nebula Clouds, Synthwave Sunset, Bokeh Lights, Starfield and Ocean Waves. They are drawn on the GPU.
+- **Light on your PC**:
+  - It pauses by itself while a maximized or full-screen window covers the desktop (per monitor), and while a laptop runs on battery.
+  - The frame rate can be 15, 24, 30 or 60 fps.
+- **Options**: fill / fit / stretch, video speed (0.5×–2×), sound on/off with volume, all monitors or the main one only.
+- **Use Current Frame as Wallpaper 📸** sets the frame on screen as your normal Windows wallpaper.
+- **Ask JARVIS**: "set my wallpaper to the synthwave scene", "play D:\Clips as my live wallpaper", "next wallpaper", "pause the live wallpaper", "turn off the live wallpaper".
+- Works with the new Windows 11 24H2 desktop and older builds, and comes back on its own if Explorer restarts. Settings live in `%APPDATA%\PixelPet\live_wallpaper.json`.
+
+---
+
 ## 📊 System Telemetry & Model Architecture
 
 The entire suite is engineered for zero system lag and minimal resource consumption:
