@@ -65,8 +65,9 @@ try:
     _user32 = ctypes.windll.user32
     _kernel32 = ctypes.windll.kernel32
     _dwmapi = ctypes.windll.dwmapi
+    _gdi32 = ctypes.windll.gdi32
 except Exception:              # not Windows: the module loads but does nothing
-    _user32 = _kernel32 = _dwmapi = None
+    _user32 = _kernel32 = _dwmapi = _gdi32 = None
 
 if _user32 is not None:
     _user32.FindWindowW.restype = wt.HWND
@@ -96,6 +97,13 @@ if _user32 is not None:
     _user32.MapWindowPoints.argtypes = [wt.HWND, wt.HWND, ctypes.POINTER(wt.RECT), wt.UINT]
     _user32.SetLayeredWindowAttributes.argtypes = [wt.HWND, wt.COLORREF, ctypes.c_ubyte, wt.DWORD]
     _user32.SystemParametersInfoW.argtypes = [wt.UINT, wt.UINT, ctypes.c_void_p, wt.UINT]
+    _user32.GetDC.restype = wt.HDC
+    _user32.GetDC.argtypes = [wt.HWND]
+    _user32.ReleaseDC.argtypes = [wt.HWND, wt.HDC]
+    _user32.GetClientRect.argtypes = [wt.HWND, ctypes.POINTER(wt.RECT)]
+    _gdi32.SetDIBitsToDevice.argtypes = [wt.HDC, ctypes.c_int, ctypes.c_int, wt.DWORD, wt.DWORD,
+                                         ctypes.c_int, ctypes.c_int, wt.UINT, wt.UINT,
+                                         ctypes.c_void_p, ctypes.c_void_p, wt.UINT]
 
 GWL_STYLE, GWL_EXSTYLE = -16, -20
 WS_CHILD, WS_POPUP, WS_CAPTION, WS_THICKFRAME = 0x40000000, 0x80000000, 0x00C00000, 0x00040000
@@ -255,6 +263,7 @@ def _attach(widget: QWidget, host: Tuple[int, int, bool], rect: Tuple[int, int, 
     _user32.SetParent(hwnd, parent)
     widget.show()
     _place(hwnd, host, rect)                         # exact pixels + z-order under the icons
+    widget._hwnd = hwnd
     return hwnd
 
 
@@ -560,58 +569,105 @@ class _SceneRenderer:
             pass
 
 
+class _BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [("biSize", wt.DWORD), ("biWidth", ctypes.c_long), ("biHeight", ctypes.c_long),
+                ("biPlanes", wt.WORD), ("biBitCount", wt.WORD), ("biCompression", wt.DWORD),
+                ("biSizeImage", wt.DWORD), ("biXPelsPerMeter", ctypes.c_long),
+                ("biYPelsPerMeter", ctypes.c_long), ("biClrUsed", wt.DWORD), ("biClrImportant", wt.DWORD)]
+
+
 class _Canvas(QWidget):
-    """The wallpaper window: paints the latest frame, scaled to fill / fit / stretch."""
+    """The wallpaper window: shows the latest frame, scaled to fill / fit / stretch.
+
+    Frames are drawn with plain GDI (SetDIBitsToDevice) at the window's real pixel
+    size, read from Windows. Qt's own painting can't be used here: Qt still thinks
+    this is a framed top-level window, clamps it to the work area and subtracts a
+    border, so its picture came out ~1% too small, leaving black strips at the
+    right and bottom edges.
+    """
 
     def __init__(self):
         super().__init__()
         # No window flags on purpose: Frameless / Tool / no-focus windows don't show up
         # once moved into Progman. As a WS_CHILD it gets no taskbar button or focus anyway.
+        # No WA_TransparentForMouseEvents either (same problem); the icon view above
+        # covers the desktop, so clicks never reach us.
+        self.setAttribute(Qt.WidgetAttribute.WA_PaintOnScreen)      # Qt doesn't paint; we do
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
-        # No WA_TransparentForMouseEvents: on a window it makes Qt draw through
-        # UpdateLayeredWindow, which shows nothing inside Progman. Clicks never
-        # reach us anyway: the icon view above covers the whole desktop.
         self.image: Optional[QImage] = None
         self.flipped = False
         self.fit = "fill"
+        self._frame: Optional[QImage] = None      # the picture at the window's exact size
+        self._hwnd = 0
+
+    def paintEngine(self):                        # with WA_PaintOnScreen: no Qt painting at all
+        return None
 
     def set_image(self, img: Optional[QImage], flipped: bool = False):
         self.image, self.flipped = img, flipped
-        self.update()
+        self._compose()
+        self._blit()
 
     def physical_size(self) -> Tuple[int, int]:
+        if self._hwnd and _user32 is not None:
+            r = wt.RECT()
+            _user32.GetClientRect(self._hwnd, ctypes.byref(r))
+            if r.right > 0 and r.bottom > 0:
+                return r.right, r.bottom
         dpr = self.devicePixelRatioF() or 1.0
         return max(1, int(self.width() * dpr)), max(1, int(self.height() * dpr))
 
-    def paintEvent(self, _e):
-        p = QPainter(self)
-        img = self.image
-        if img is None or img.isNull():
-            p.fillRect(self.rect(), Qt.GlobalColor.black)
-            return
-        # Work in real pixels: with display scaling a same-size frame is then a plain
-        # copy instead of a smooth rescale of every pixel.
-        dpr = self.devicePixelRatioF() or 1.0
-        p.scale(1.0 / dpr, 1.0 / dpr)
+    def _compose(self):
+        """Scales the current image into a buffer exactly the window's size."""
         pw, ph = self.physical_size()
+        if self._frame is None or self._frame.width() != pw or self._frame.height() != ph:
+            self._frame = QImage(pw, ph, QImage.Format.Format_RGB32)
+        frame, img = self._frame, self.image
+        p = QPainter(frame)
         r = QRectF(0, 0, pw, ph)
+        if img is None or img.isNull():
+            p.fillRect(r, Qt.GlobalColor.black)
+            p.end()
+            return
         iw, ih = img.width(), img.height()
         if self.fit == "stretch":
             target = r
         else:
-            k = (max if self.fit == "fill" else min)(r.width() / iw, r.height() / ih)
+            k = (max if self.fit == "fill" else min)(pw / iw, ph / ih)
             tw, th = iw * k, ih * k
-            target = QRectF(r.x() + (r.width() - tw) / 2, r.y() + (r.height() - th) / 2, tw, th)
+            target = QRectF((pw - tw) / 2, (ph - th) / 2, tw, th)
             if not target.contains(r):
                 p.fillRect(r, Qt.GlobalColor.black)
         same_size = abs(target.width() - iw) < 1 and abs(target.height() - ih) < 1
         p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, not same_size)
-        if self.flipped:
-            p.translate(0, r.height())
+        if self.flipped:                          # GL frames are stored bottom-up
+            p.translate(0, ph)
             p.scale(1, -1)
-            target.moveTop(r.height() - target.bottom())
+            target.moveTop(ph - target.bottom())
         p.drawImage(target, img)
+        p.end()
+
+    def _blit(self):
+        frame = self._frame
+        if not self._hwnd or _user32 is None or frame is None or frame.isNull():
+            return
+        w, h = frame.width(), frame.height()
+        bih = _BITMAPINFOHEADER(ctypes.sizeof(_BITMAPINFOHEADER), w, -h, 1, 32, 0, 0, 0, 0, 0, 0)
+        # our own buffer, never shared, so bits() hands back its memory without a copy
+        buf = (ctypes.c_char * frame.sizeInBytes()).from_buffer(frame.bits())
+        hdc = _user32.GetDC(self._hwnd)
+        if not hdc:
+            return
+        try:
+            _gdi32.SetDIBitsToDevice(hdc, 0, 0, w, h, 0, 0, 0, h, buf, ctypes.byref(bih), 0)
+        finally:
+            _user32.ReleaseDC(self._hwnd, hdc)
+
+    def paintEvent(self, _e):                     # Windows asked for a repaint (e.g. uncovered)
+        if self._frame is None or self._frame.size() != QSize(*self.physical_size()):
+            self._compose()
+        self._blit()
 
 
 class _VideoFeed(QObject):
