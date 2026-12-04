@@ -826,12 +826,8 @@ class LionWindow(QWidget):
             island_menu.addSeparator()
 
             island_themes_menu = island_menu.addMenu("Island Theme 🎨")
-            theme_options = [
-                ("OriginOS Obsidian Glass 🖤", "originos_dark"),
-                ("Apple Dynamic Glass 🍎", "apple_dynamic"),
-                ("Cyber Glow Neon ⚡", "cyber_glow"),
-                ("Frosted Crystal Clear 🫧", "frosted_crystal"),
-            ]
+            from origin_island import ISLAND_THEMES
+            theme_options = [(t.get("name", k), k) for k, t in ISLAND_THEMES.items()]
             cur_island_theme = self._settings.get("island_style", "originos_dark")
             for label, t_key in theme_options:
                 t_act = QAction(label, self)
@@ -1251,7 +1247,9 @@ class LionWindow(QWidget):
         self._settings.island_style = theme_key
         self._settings.save()
         self._island.set_island_style(theme_key)
-        self._bubble.show_message(f"Dynamic Island Theme: {theme_key} 🎨", self._move.x, self._move.y, self._pet_size, duration=2.5)
+        from origin_island import ISLAND_THEMES
+        name = ISLAND_THEMES.get(theme_key, {}).get("name", theme_key)
+        self._bubble.show_message(f"Island Theme: {name}", self._move.x, self._move.y, self._pet_size, duration=2.5)
 
     def _select_island_ambient_style(self, ambient_key: str):
         if not self._island:

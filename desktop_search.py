@@ -262,7 +262,10 @@ class DesktopSearch(QWidget):
             self.mgr.reveal(self.results[self.sel][0], select=True, flash=flash)
 
     def accent_of(self, gid: str) -> QColor:
-        return ds.section_accent(self.mgr.group(gid)) if gid else QColor(DEFAULT_ACCENT)
+        if gid:
+            return self.mgr.accent_for(self.mgr.group(gid))
+        c = self.mgr.cfg.get("all_color")
+        return QColor(*c) if c else QColor(DEFAULT_ACCENT)
 
     # ── actions ──────────────────────────────────────────────────────────────
 
@@ -446,14 +449,14 @@ class DesktopSearch(QWidget):
         radius = 8.0 if self._glass else 18.0
         shape = QPainterPath()
         shape.addRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), radius, radius)
-        a1, a2 = (150, 190) if self._glass else (238, 248)
+        top, bottom, gs = ds.theme_body(self.mgr.theme, self._glass, (150, 190), (238, 248))
         body = QLinearGradient(0, 0, 0, h)
-        body.setColorAt(0.0, QColor(26, 28, 44, a1))
-        body.setColorAt(1.0, QColor(11, 12, 20, a2))
+        body.setColorAt(0.0, top)
+        body.setColorAt(1.0, bottom)
         p.fillPath(shape, body)
         glow = QRadialGradient(QPointF(40, 8), max(200.0, w * 0.7))
-        glow.setColorAt(0.0, ds._alpha(acc, 95))
-        glow.setColorAt(0.5, ds._alpha(acc, 18))
+        glow.setColorAt(0.0, ds._alpha(acc, int(95 * gs)))
+        glow.setColorAt(0.5, ds._alpha(acc, int(18 * gs)))
         glow.setColorAt(1.0, ds._alpha(acc, 0))
         p.fillPath(shape, glow)
         edge = QLinearGradient(0, 0, 0, h)

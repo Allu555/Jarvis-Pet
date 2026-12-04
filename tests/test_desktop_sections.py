@@ -18,6 +18,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
 from PySide6.QtCore import QPointF, QRect  # noqa: E402
+from PySide6.QtGui import QColor  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 APP = QApplication.instance() or QApplication([])
@@ -275,6 +276,24 @@ class ManagerTests(unittest.TestCase):
         s.edit.setText("zzz")
         self.assertEqual(s.mode, "empty")
         s.hide()
+
+    def test_theme_is_remembered(self):
+        m = self.mgr
+        self.assertEqual(m.theme, "glass")
+        m.set_theme("amoled")
+        m.set_theme("nonsense")                       # ignored
+        self.assertEqual(self.ds.DesktopSections().theme, "amoled")
+        top, bottom, _g = self.ds.theme_body("amoled", True)
+        self.assertEqual((top.alpha(), bottom.rgb() & 0xFFFFFF), (255, 0))   # pure black for OLED
+
+    def test_one_color_for_all(self):
+        m = self.mgr
+        m.set_enabled(True)
+        m.set_all_color((34, 197, 94))
+        self.assertTrue(all(s.accent == QColor(34, 197, 94) for s in m.sections.values()))
+        self.assertEqual(self.ds.DesktopSections().cfg["all_color"], [34, 197, 94])
+        m.set_all_color(None)
+        self.assertNotEqual(m.sections["apps"].accent, m.sections["documents"].accent)
 
     def test_off_removes_sections(self):
         m = self.mgr

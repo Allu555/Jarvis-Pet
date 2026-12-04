@@ -107,6 +107,25 @@ PALETTE = (("Violet", (139, 92, 246)), ("Blue", (59, 130, 246)), ("Sky", (56, 18
            ("Slate", (148, 163, 184)))
 
 
+# box themes: (name, top colour, bottom colour, glow strength); "glass" lets the blur through
+THEMES = {
+    "glass": "Frosted Glass",
+    "dark": "Dark",
+    "amoled": "AMOLED Black",
+}
+
+
+def theme_body(theme: str, glass: bool, glass_alpha: Tuple[int, int] = (105, 135),
+               solid_alpha: Tuple[int, int] = (205, 228)) -> Tuple[QColor, QColor, float]:
+    """The box fill (top, bottom) and how strong the accent glow is, for a theme."""
+    if theme == "amoled":
+        return QColor(0, 0, 0, 255), QColor(0, 0, 0, 255), 0.4
+    if theme == "dark":
+        return QColor(30, 32, 42, 246), QColor(16, 17, 23, 250), 0.7
+    a1, a2 = glass_alpha if glass else solid_alpha
+    return QColor(24, 26, 40, a1), QColor(10, 11, 18, a2), 1.0
+
+
 def section_accent(group: dict) -> QColor:
     c = group.get("color")
     if isinstance(c, list) and len(c) == 3:
@@ -680,7 +699,7 @@ class Section(QWidget):
 
     @property
     def accent(self) -> QColor:
-        return section_accent(self.group)
+        return self.mgr.accent_for(self.group)
 
     # ── geometry ─────────────────────────────────────────────────────────────
 
@@ -878,14 +897,14 @@ class Section(QWidget):
         shape.addRoundedRect(r, radius, radius)
 
         # glass body: dark tint over the blur, an accent glow in the top-left corner
-        a1, a2 = (105, 135) if self._glass else (205, 228)
+        top, bottom, gs = theme_body(self.mgr.theme, self._glass)
         body = QLinearGradient(0, 0, 0, h)
-        body.setColorAt(0.0, QColor(24, 26, 40, a1))
-        body.setColorAt(1.0, QColor(10, 11, 18, a2))
+        body.setColorAt(0.0, top)
+        body.setColorAt(1.0, bottom)
         p.fillPath(shape, body)
         glow = QRadialGradient(QPointF(28, 6), max(120.0, w * 0.85))
-        glow.setColorAt(0.0, _alpha(acc, int(70 + 30 * hov)))
-        glow.setColorAt(0.55, _alpha(acc, 14))
+        glow.setColorAt(0.0, _alpha(acc, int((70 + 30 * hov) * gs)))
+        glow.setColorAt(0.55, _alpha(acc, int(14 * gs)))
         glow.setColorAt(1.0, _alpha(acc, 0))
         p.fillPath(shape, glow)
 
@@ -1616,6 +1635,11 @@ class DesktopSections(QObject):
             if isinstance(data, dict):
                 cfg["enabled"] = bool(data.get("enabled", False))
                 cfg["icons_hidden"] = bool(data.get("icons_hidden", False))
+                if data.get("theme") in THEMES:
+                    cfg["theme"] = data["theme"]
+                c = data.get("all_color")
+                if isinstance(c, list) and len(c) == 3:
+                    cfg["all_color"] = [int(v) for v in c]
                 if isinstance(data.get("overrides"), dict):
                     cfg["overrides"] = {str(k): str(v) for k, v in data["overrides"].items()}
                 groups = [g for g in data.get("groups", []) if isinstance(g, dict) and g.get("id")]
@@ -2048,6 +2072,64 @@ class DesktopSections(QObject):
             sec._peek = False
             sec.apply_geometry(animate=True)
 
+    @property
+    def theme(self) -> str:
+        t = self.cfg.get("theme", "glass")
+        return t if t in THEMES else "glass"
+
+    def set_theme(self, theme: str):
+        if theme not in THEMES:
+            return
+        self.cfg["theme"] = theme
+        self.save()
+        for sec in self.sections.values():
+            sec.update()
+        if self._search is not None:
+            self._search.update()
+
+    def accent_for(self, group: dict) -> QColor:
+        """A box's colour: the one colour for all boxes if set, else its own."""
+        c = self.cfg.get("all_color")
+        if isinstance(c, list) and len(c) == 3:
+            return QColor(*c)
+        return section_accent(group)
+
+    def set_all_color(self, rgb):
+        if rgb is None:
+            self.cfg.pop("all_color", None)
+        else:
+            self.cfg["all_color"] = list(rgb)
+        self.save()
+        for sec in self.sections.values():
+            sec.update()
+        if self._search is not None:
+            self._search.update()
+
+    def _theme_menu(self, menu: QMenu):
+        sub = menu.addMenu("Theme")
+        group = QActionGroup(sub)
+        for key, name in THEMES.items():
+            a = QAction(name, sub)
+            a.setCheckable(True)
+            a.setChecked(self.theme == key)
+            a.triggered.connect(lambda _=False, k=key: self.set_theme(k))
+            group.addAction(a)
+            sub.addAction(a)
+        colors = menu.addMenu("Color for All Boxes")
+        cur = self.cfg.get("all_color")
+        own = QAction("Each Box Its Own Color", colors)
+        own.setCheckable(True)
+        own.setChecked(not cur)
+        own.triggered.connect(lambda _=False: self.set_all_color(None))
+        colors.addAction(own)
+        colors.addSeparator()
+        for name, rgb in PALETTE:
+            a = QAction(_swatch(rgb), name, colors)
+            a.setCheckable(True)
+            a.setChecked(bool(cur) and tuple(cur) == rgb)
+            a.triggered.connect(lambda _=False, c=rgb: self.set_all_color(c))
+            colors.addAction(a)
+
     def set_color(self, gid: str, rgb):
         g = self.group(gid)
         if rgb is None:
@@ -2116,6 +2198,7 @@ class DesktopSections(QObject):
         menu.addAction("Search Desktop…" + (f"  ({self.hotkey})" if self.hotkey else ""),
                        lambda: self.open_search(""))
         menu.addAction("New Section", lambda: self.new_section(QCursor.pos()))
+        self._theme_menu(menu)
         menu.addAction("Arrange Sections", self.arrange)
         menu.addAction("Open Desktop Folder", lambda: os.startfile(self.folders[0]))
         menu.addSeparator()
@@ -2136,7 +2219,7 @@ class DesktopSections(QObject):
         menu.addAction("Unroll" if g.get("rolled") else "Roll Up (double-click title)",
                        lambda: self.set_rolled(sec.gid, not g.get("rolled")))
         colors = menu.addMenu("Color")
-        current = section_accent(g)
+        current = self.accent_for(g)
         for name, rgb in PALETTE:
             a = QAction(_swatch(rgb), name, colors)
             a.setCheckable(True)
@@ -2146,6 +2229,7 @@ class DesktopSections(QObject):
         if "color" in g:
             colors.addSeparator()
             colors.addAction("Default", lambda: self.set_color(sec.gid, None))
+        self._theme_menu(menu)
         menu.addSeparator()
         menu.addAction("New Folder Here", lambda: self.new_folder(sec.gid))
         menu.addAction("New Section", lambda: self.new_section(sec.pos() + QPoint(sec.width() + GAP, 0)))

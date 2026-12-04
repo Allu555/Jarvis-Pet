@@ -147,12 +147,16 @@ CARD_STYLE_NAMES = {
     "emerald": "Emerald Mint",
 }
 
-ISLAND_THEME_NAMES = {
-    "bloom_dark": "Dark Translucent (Bloom Notch)",
-    "apple_dynamic": "Apple Dynamic Glass",
+ISLAND_THEME_NAMES = {          # every theme in origin_island.ISLAND_THEMES
+    "bloom_dark": "Dark (Translucent)",
+    "amoled_black": "AMOLED Pure Black (OLED)",
     "originos_dark": "OriginOS Obsidian Glass",
+    "apple_dynamic": "Apple Dynamic Glass",
+    "electric_neon": "Electric Neon Aura",
     "cyber_glow": "Cyberpunk Titanium",
+    "sunset_warm": "Sunset Horizon (Warm Amber)",
     "frosted_crystal": "Frosted Crystal",
+    "frost_white": "Frost Titanium (Light Mode)",
 }
 
 NOTCH_STYLE_NAMES = {

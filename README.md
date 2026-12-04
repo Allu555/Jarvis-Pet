@@ -174,6 +174,8 @@ Sort a messy desktop into tidy boxes, like folders on an Android home screen. Tu
   - **↑↓** shows the file in its box, **Enter** opens it, **Ctrl+Enter** shows it in File Explorer, **Tab** narrows to one section, right-click gives the file menu, and **Esc** closes.
 - **Looks**:
   - Each box is real frosted glass on Windows 11 (an acrylic blur of your wallpaper) with its own accent colour and icon badge. Pick another colour from **Color** in the right-click menu.
+  - **Theme** (right-click a title, or the Desktop Sections menu): **Frosted Glass**, **Dark**, or **AMOLED Black** (pure black for OLED screens). The search bar follows it.
+  - **Color for All Boxes** gives every box and the search bar one accent colour, or keeps each box's own.
   - Icons lift and glow on hover, clicks ripple, opened files bounce, and the list scrolls smoothly with soft fading edges.
   - Roll-up is animated, and a box glows while you drag files over it.
 - Windows' own icons are hidden while sections are on. Your files never move, and the icons come back when you turn sections off or quit PixelPet.
