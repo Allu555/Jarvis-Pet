@@ -102,13 +102,24 @@ class PetTray(QSystemTrayIcon):
             m.addAction(show_isl)
             focus = getattr(island, "_focus", None)
             if focus is not None and focus.active:
-                stop = QAction(f"Stop Focus ({focus.remaining_text()} left)", m)
+                what = "Break" if focus.in_break else "Focus"
+                if focus.pomodoro:
+                    skip = QAction(f"Skip {what} ⏭ (round {focus.round} of {focus.plan['rounds']})", m)
+                    skip.triggered.connect(island.focus_skip)
+                    m.addAction(skip)
+                stop = QAction(f"Stop {'Pomodoro' if focus.pomodoro else 'Focus'} ({focus.remaining_text()} left)", m)
                 stop.triggered.connect(island.focus_stop)
                 m.addAction(stop)
             elif focus is not None:
                 f25 = QAction("Focus for 25 minutes 🎯", m)
                 f25.triggered.connect(lambda: island.focus_start(25))
                 m.addAction(f25)
+                if hasattr(island, "focus_pomodoro"):
+                    pomo = QAction("Pomodoro 🍅 (25 min focus · 5 min break × 4)", m)
+                    pomo.triggered.connect(island.focus_pomodoro)
+                    m.addAction(pomo)
+            if hasattr(island, "populate_notification_menu"):
+                island.populate_notification_menu(m.addMenu("Notifications in Island 🔔"))
 
         m.addSeparator()
         try:
@@ -128,8 +139,23 @@ class PetTray(QSystemTrayIcon):
             lw = None
         if lw is not None:
             lw.populate_menu(m.addMenu("Live Wallpaper 🎬"))
-        if dw is not None or lw is not None:
-            m.addSeparator()
+        try:
+            import game_mode
+            gm = game_mode.manager()
+        except Exception:
+            gm = None
+        if gm is not None:
+            gm.populate_menu(m.addMenu("Game Mode 🎮"))
+        try:
+            import clipboard_dropdown
+            if clipboard_dropdown.panel() is not None:
+                key = clipboard_dropdown.hotkey_label()
+                clip = QAction(f"Clipboard History 📋{('  (' + key + ')') if key else ''}", m)
+                clip.triggered.connect(clipboard_dropdown.open_history)
+                m.addAction(clip)
+        except Exception:
+            pass
+        m.addSeparator()
         settings = QAction("Settings… ⚙️", m)
         settings.triggered.connect(lambda: self._primary._open_settings())
         m.addAction(settings)

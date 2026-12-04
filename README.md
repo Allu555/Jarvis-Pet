@@ -128,6 +128,25 @@ Videos, GIFs or animated scenes play **behind your desktop icons**. Open it from
 - **Ask JARVIS**: "set my wallpaper to the synthwave scene", "play D:\Clips as my live wallpaper", "next wallpaper", "pause the live wallpaper", "turn off the live wallpaper".
 - Works with the new Windows 11 24H2 desktop and older builds, and comes back on its own if Explorer restarts. Settings live in `%APPDATA%\PixelPet\live_wallpaper.json`.
 
+### ⏱️ 5. Island Live Activities & Game Mode
+- **Pomodoro 🍅**: on the Island's Today card press 🍅 (or tray → **Pomodoro**). You get 25 minutes of focus with Do Not Disturb, then a 5-minute break, four times over, with a 15-minute break at the end.
+  - The countdown shows on the Island pill: amber while you focus, green ☕ on a break.
+  - Your pets cheer at the end of every round.
+  - **Skip** jumps to the next phase, and **+5m** adds time.
+  - Plain 25- and 50-minute focus sessions are still there.
+- **Notifications in the Island 🔔**: Windows notifications (WhatsApp, Discord, Teams…) pop up briefly in the Island.
+  - Choose **All Apps**, **Chat Apps Only** or **Off** from the tray or **Right-click a pet → OriginOS Dynamic Island**.
+  - They are held back while you focus.
+- **Copy progress 📁**: when File Explorer copies or moves files, the Island shows the percentage and the time left, plus a thin violet bar on the pill until it's done.
+  - **↗** brings Explorer's copy window to the front.
+  - Browser downloads show here as before.
+- **Clipboard history 📋**: press **Win+Alt+V** (or click **ALL ▾** on the Island's clipboard tab) and your last 30 copied texts drop down from the Island.
+  - Type to search. **Enter** or a click pastes the item into the app you were in. **Ctrl+Enter** or a right-click only copies it. **Del** forgets it.
+  - History is kept in memory only, and anything that looks like a password is skipped.
+- **Game Mode 🎮**: while a full-screen game is in front, the pets, the Island and the desktop widgets hide, and the live wallpaper pauses. Everything comes back when you leave the game.
+  - Browsers and video players don't count as games.
+  - Turn it off, or force it on, from **Game Mode 🎮** in the tray or the pet menu.
+
 ---
 
 ## 📊 System Telemetry & Model Architecture
@@ -194,7 +213,8 @@ The entire suite is engineered for zero system lag and minimal resource consumpt
 | **Settings Dialog** | Right-click pet → Settings ⚙️ |
 | **Throw Pet** | Drag and flick, then release mid-motion |
 | **Find My Pets** | Click the PixelPet tray icon. It brings every pet to the front and rescues any stranded on an unplugged monitor. |
-| **Tray Menu** | Right-click the tray icon: Pause all pets, Spawn a pet, Show Island, Focus 25 min, Settings, Quit |
+| **Tray Menu** | Right-click the tray icon: Pause all pets, Spawn a pet, Show Island, Focus 25 min, Pomodoro, Notifications, Game Mode, Clipboard History, Settings, Quit |
+| **Clipboard History** | Win+Alt+V anywhere |
 
 ---
 

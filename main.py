@@ -107,6 +107,10 @@ def main():
         desktop_widgets.install()   # clock / now-playing widgets + Lock Clock
         import live_wallpaper
         live_wallpaper.install()    # video / animated wallpaper behind the icons
+        import game_mode
+        game_mode.install(settings, island=island)   # get out of the way of full-screen games
+        import clipboard_dropdown
+        clipboard_dropdown.install()                  # Win+Alt+V clipboard history
         sys.exit(app.exec())
 
     startup.sync_startup(settings.start_with_windows)
@@ -149,6 +153,14 @@ def main():
     # Live (video / animated) wallpaper behind the desktop icons
     import live_wallpaper
     live_wallpaper.install()
+
+    # Hide pets / Island / widgets and pause the wallpaper while a game is full screen
+    import game_mode
+    game_mode.install(settings)
+
+    # Clipboard history that drops down from the Island (Win+Alt+V)
+    import clipboard_dropdown
+    clipboard_dropdown.install()
 
     def _trim_working_set():
         gc.collect()

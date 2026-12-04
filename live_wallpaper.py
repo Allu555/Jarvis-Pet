@@ -994,6 +994,7 @@ class LiveWallpaperManager(QObject):
         super().__init__(parent)
         self.cfg = store.load()
         self._seen_next = self.cfg["next_seq"]
+        self._game_paused = False        # game_mode.py
         self._mtime = self._config_mtime()
         self._host: Optional[Tuple[int, int, bool]] = None
         self.surfaces: List[_Surface] = []
@@ -1160,7 +1161,8 @@ class LiveWallpaperManager(QObject):
                 _place(s.hwnd, self._host, s.rect)
         _sink_wallpaper_layers(self._host, [s.hwnd for s in self.surfaces])   # wallpaper put over ours
 
-        global_pause = self.cfg["paused"] or (self.cfg["pause_battery"] and _on_battery())
+        global_pause = (self.cfg["paused"] or self._game_paused
+                        or (self.cfg["pause_battery"] and _on_battery()))
         covered = _covered_monitors() if (self.cfg["pause_covered"] and not global_pause) else set()
         for s in self.surfaces:
             s.set_paused(global_pause or s.hmon in covered)
@@ -1218,6 +1220,14 @@ class LiveWallpaperManager(QObject):
             i = norm.index(os.path.normcase(cur)) if os.path.normcase(cur) in norm else -1
             nxt = items[(i + step) % len(items)]
         self.set_video(nxt)
+
+    def set_game_paused(self, on: bool):
+        """Game mode: freeze every surface now (and keep it frozen) without touching the config."""
+        self._game_paused = bool(on)
+        for s in self.surfaces:
+            s.set_paused(self._game_paused or self.cfg["paused"])
+        if not on:
+            self._tick()
 
     def set_option(self, key: str, value):
         self.cfg[key] = value

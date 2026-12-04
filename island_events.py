@@ -8,7 +8,7 @@ island), so a single QObject signal is enough:
     island_bus().event.connect(lambda kind, text: ...)
     island_bus().emit("focus_done", "25 minute focus session")
 
-Kinds: focus_start, focus_end, focus_done, download_done, notification,
+Kinds: focus_start, focus_end, focus_done, download_done, copy_done, notification,
 calendar_soon, todo_done.
 """
 

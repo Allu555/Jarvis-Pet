@@ -1533,8 +1533,7 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
         self._notif_watcher: Optional[WindowsNotificationWatcher] = None
         try:
             self._notif_watcher = WindowsNotificationWatcher(self)
-            self._notif_watcher.notification_received.connect(self.show_notification)
-            self._notif_watcher.notification_received.connect(self._ingest_watched_notification)
+            self._notif_watcher.notification_received.connect(self._on_windows_notification)
             self._notif_watcher.start()
         except Exception as _e:
             print(f"[OriginIsland] Warning starting WindowsNotificationWatcher: {_e}")
@@ -1681,6 +1680,12 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
         self._init_visuals()
 
     # ── Geometry & Morphing Physics ──────────────────────────────────────────
+
+    def setVisible(self, visible: bool):
+        # Game mode (game_mode.py) hides us; nothing may bring us back until it ends
+        if visible and getattr(self, "_game_hidden", False):
+            return
+        super().setVisible(visible)
 
     def _reposition(self):
         screen = QGuiApplication.primaryScreen()
@@ -2189,6 +2194,51 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
         self.switch_state(self.STATE_NOTIFICATION)
         # 6-second auto-dismiss back to compact pill
         self._notification_dismiss_timer.start(6000)
+
+    CHAT_APPS = ("whatsapp", "discord", "telegram", "messenger", "teams", "slack", "signal",
+                 "instagram", "skype", "outlook", "mail", "gmail", "phone link", "zoom",
+                 "viber", "wechat", "snapchat", "messages")
+    NOTIFY_MODES = (("all", "All Apps"), ("chats", "Chat Apps Only (WhatsApp, Discord…)"), ("off", "Off"))
+
+    def notification_mode(self) -> str:
+        mode = self._settings.get("island_notifications", "all") if self._settings else "all"
+        return mode if mode in ("all", "chats", "off") else "all"
+
+    def set_notification_mode(self, mode: str):
+        if self._settings:
+            self._settings.set("island_notifications", mode, save_now=True)
+        self._ambient_toast_time = time.monotonic()
+        self._ambient_toast_name = "Notifications: " + dict(self.NOTIFY_MODES).get(mode, mode).split(" (")[0]
+        self._wake_timer()
+        self.update()
+
+    def mirrors_notification(self, app_name: str) -> bool:
+        mode = self.notification_mode()
+        if mode == "off":
+            return False
+        if mode == "chats":
+            name = (app_name or "").lower()
+            return any(chat in name for chat in self.CHAT_APPS)
+        return True
+
+    def populate_notification_menu(self, menu):
+        from PySide6.QtGui import QAction, QActionGroup
+        group = QActionGroup(menu)
+        cur = self.notification_mode()
+        for key, label in self.NOTIFY_MODES:
+            act = QAction(label, menu)
+            act.setCheckable(True)
+            act.setChecked(cur == key)
+            act.triggered.connect(lambda _=False, k=key: self.set_notification_mode(k))
+            group.addAction(act)
+            menu.addAction(act)
+
+    def _on_windows_notification(self, app_name: str, title: str, body: str):
+        """A Windows toast arrived: mirror it in the Island if the user wants this app."""
+        if not self.mirrors_notification(app_name):
+            return
+        self.show_notification(app_name, title, body)
+        self._ingest_watched_notification(app_name, title, body)
 
     def _ingest_watched_notification(self, app_name: str, title: str, body: str):
         """M4: feed every toast into the notification stack, call card and ETA tracker."""
@@ -3340,8 +3390,16 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
             return
         if self._state == self.STATE_CONFIRM:
             return
+        if self._live_progress_showing():
+            return          # keep the pill out so its timer / progress bar stays visible
         if not self._is_genuine_music_playing() and not self._pinned:
             self.retract()
+
+    def _live_progress_showing(self) -> bool:
+        """A focus timer, download or file copy is running (drawn on the compact pill)."""
+        focus = getattr(self, "_focus", None)
+        return bool((focus is not None and focus.active)
+                    or getattr(self, "_dl_active", None) or getattr(self, "_copy_active", None))
 
     def retract(self):
         """Tuck the island into a discreet top trigger icon."""
@@ -5519,6 +5577,13 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
             hist = self._clip_hist_at(pos, self._content_w())
             if hist is not None:
                 self._restore_clip_history(hist)
+                return True
+            if QRectF(12, self.CLIP_HIST_Y - 2, 46, 24).contains(QPointF(pos)):
+                try:
+                    import clipboard_dropdown
+                    clipboard_dropdown.open_history()
+                except Exception as e:
+                    print(f"[OriginIsland] clipboard history: {e}")
                 return True
 
             # 2. 5 Smart Action Buttons Click (y: 106 to 144)
@@ -11725,7 +11790,14 @@ class OriginIsland(DownloadActivityMixin, IslandFxMixin, TodayMixin, JarvisCards
         chips = self._clip_hist_chips(w)
         p.setFont(QFont("Segoe UI", 6.5, QFont.Weight.Bold))
         p.setPen(theme["text_secondary"])
-        p.drawText(QRect(16, self.CLIP_HIST_Y, 44, 20), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft, "RECENT")
+        # "ALL ▾" opens the full history drop-down (clipboard_dropdown.py)
+        all_hov = self._btn_hover_anim.get("clip_all", 0.0)
+        p.save()
+        p.setPen(Qt.PenStyle.NoPen)
+        p.setBrush(QColor(255, 255, 255, int(14 + 26 * all_hov)))
+        p.drawRoundedRect(QRectF(14, self.CLIP_HIST_Y, 42, 20), 10, 10)
+        p.restore()
+        p.drawText(QRect(14, self.CLIP_HIST_Y, 42, 20), Qt.AlignmentFlag.AlignCenter, "ALL ▾")
         if not chips:
             p.setFont(QFont("Segoe UI", 7))
             p.drawText(QRect(62, self.CLIP_HIST_Y, w - 78, 20), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,

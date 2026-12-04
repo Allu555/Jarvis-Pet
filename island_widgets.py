@@ -564,6 +564,8 @@ class WidgetsMixin:
             self.update()
 
     def _check_fullscreen_autohide(self) -> None:
+        if getattr(self, "_game_hidden", False):        # game mode owns visibility now
+            return
         screen = self.screen()
         if not screen:
             return

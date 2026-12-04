@@ -69,6 +69,8 @@ DEFAULTS: Dict[str, Any] = {
     "window_perching":  True,
     "care_reminders":   True,
     "beat_dance":       True,
+    "game_mode":        "auto",       # "auto" (full-screen games) | "off"
+    "island_notifications": "all",    # "all" | "chats" | "off"
     "sounds_enabled":   False,
     "start_with_windows": True,
     "always_on_top":    True,

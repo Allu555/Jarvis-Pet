@@ -68,6 +68,13 @@ def _apply_extended_styles(hwnd: int):
 class LionWindow(QWidget):
     FRAME_MS = 16   # ~60 fps: butter-smooth high refresh rate movement and physics
 
+    def setVisible(self, visible: bool):
+        # Game mode (game_mode.py) hides us; nothing may bring us back until it ends
+        if visible and getattr(self, "_game_hidden", False):
+            return
+        super().setVisible(visible)
+
+
     def __init__(self, settings: Settings, is_secondary: bool = False):
         super().__init__(None)
         self._settings = settings
@@ -588,7 +595,7 @@ class LionWindow(QWidget):
                     QTimer.singleShot(4200, lambda ev=events: self._handle_care_events(ev))
         elif self._focus_quiet:
             return
-        elif kind == "download_done" and primary:
+        elif kind in ("download_done", "copy_done") and primary:
             self._move.hold_action("jump", 1.2)
         elif kind == "todo_done" and primary:
             self._move.hold_action("happy", 1.5)
@@ -1090,6 +1097,22 @@ class LionWindow(QWidget):
             live_mgr = None
         if live_mgr is not None:
             live_mgr.populate_menu(menu.addMenu("Live Wallpaper 🎬"))
+        try:
+            import game_mode
+            gm = game_mode.manager()
+        except Exception:
+            gm = None
+        if gm is not None:
+            gm.populate_menu(menu.addMenu("Game Mode 🎮"))
+        try:
+            import clipboard_dropdown
+            if clipboard_dropdown.panel() is not None:
+                key = clipboard_dropdown.hotkey_label()
+                clip_act = QAction(f"Clipboard History 📋{('  (' + key + ')') if key else ''}", self)
+                clip_act.triggered.connect(clipboard_dropdown.open_history)
+                menu.addAction(clip_act)
+        except Exception:
+            pass
 
         settings_action = QAction("Settings… ⚙️", self)
         settings_action.triggered.connect(self._open_settings)
@@ -1184,6 +1207,9 @@ class LionWindow(QWidget):
             act.setChecked(cur_mode == key)
             act.triggered.connect(lambda _=False, k=key: isl.set_monitor_mode(k))
             mon_menu.addAction(act)
+
+        if hasattr(isl, "populate_notification_menu"):
+            isl.populate_notification_menu(island_menu.addMenu("Notifications in Island 🔔"))
 
         perch = QAction("Pet Sits on the Island 🪑", self)
         perch.setCheckable(True)

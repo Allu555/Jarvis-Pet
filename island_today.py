@@ -37,6 +37,7 @@ STATE_TODAY = "today"
 TODAY_SIZE = (420, 212)
 
 FOCUS_COLOR = QColor(255, 159, 67)      # warm amber
+BREAK_COLOR = QColor(48, 209, 88)        # Pomodoro break green
 TODO_COLOR = QColor(52, 199, 89)        # done green
 SCREEN_COLOR = QColor(100, 160, 255)    # screen-time blue
 
@@ -130,8 +131,9 @@ class TodayMixin:
             "focus": QRectF(16, 36, 188, 82),
             "screen": QRectF(16, 124, 188, 82),
             "todo": QRectF(_RIGHT_X, 36, right_w, 170),
-            "focus_btn_a": QRectF(86, 86, 52, 22),
-            "focus_btn_b": QRectF(144, 86, 52, 22),
+            "focus_btn_a": QRectF(86, 86, 34, 22),
+            "focus_btn_c": QRectF(124, 86, 34, 22),
+            "focus_btn_b": QRectF(162, 86, 34, 22),
             "todo_clear": QRectF(w - 16 - 66, 40, 58, 18),
             "todo_input": QRectF(_RIGHT_X + 8, 176, right_w - 16, 24),
         }
@@ -167,6 +169,27 @@ class TodayMixin:
         self._wake_timer()
         self.update()
 
+    def focus_pomodoro(self):
+        """25 min focus, 5 min break, ×4, then a 15 min break."""
+        self._focus.start_pomodoro()
+        self._focus_timer.start()
+        plan = self._focus.plan
+        island_bus().emit("focus_start", f"{int(plan['work'])} minute focus")
+        self._ambient_toast_time = time.monotonic()
+        self._ambient_toast_name = f"🍅 Pomodoro · round 1 of {plan['rounds']} · DND on"
+        self._wake_timer()
+        self.update()
+
+    def focus_skip(self):
+        """Pomodoro: jump to the next phase (end a break early, or take it now)."""
+        if self._focus.pomodoro and self._focus.active:
+            was = self._focus.phase
+            self._focus.skip()
+            self._focus_phase_changed(was, announce=False)
+
+    def focus_color(self) -> QColor:
+        return BREAK_COLOR if self._focus.in_break else FOCUS_COLOR
+
     def focus_stop(self):
         mins = self._focus.stop()
         self._focus_timer.stop()
@@ -177,16 +200,46 @@ class TodayMixin:
         self.update()
 
     def _focus_dnd(self) -> bool:
-        return self._focus.active
+        return self._focus.quiet
 
     def _focus_tick(self):
-        if self._focus.poll():
+        f = self._focus
+        if f.poll():
+            was, held, mins = f.phase, f.suppressed, int(round(f.duration / 60))
+            f.advance()
+            if was == "focus":
+                island_bus().emit("focus_done", f"{mins} minutes")     # the pets cheer
+                if f.in_break:
+                    title = "Break time ☕"
+                    body = (f"{mins} minutes done — round {f.round} of {f.plan['rounds']}. "
+                            f"Rest for {int(round(f.duration / 60))} minutes.")
+                else:
+                    title = "Focus session complete 🎉"
+                    body = f"{mins} minutes done. "
+                if held:
+                    body += f" {held} notification{'s' if held != 1 else ''} were held back."
+                elif not f.in_break:
+                    body += "Nice work!"
+                self.show_notification("Focus", title, body.strip(), force=True)
+            self._focus_phase_changed(was)
+        self.update()
+
+    def _focus_phase_changed(self, was: str, announce: bool = True):
+        """After a Pomodoro phase ends (or is skipped): start-of-phase bus events and cards."""
+        f = self._focus
+        if not f.active:
             self._focus_timer.stop()
-            held = self._focus.suppressed
-            body = f"{int(round(self._focus.duration / 60))} minutes done. "
-            body += f"{held} notification{'s' if held != 1 else ''} were held back." if held else "Nice work!"
-            self.show_notification("Focus", "Focus session complete 🎉", body, force=True)
-            island_bus().emit("focus_done", f"{int(round(self._focus.duration / 60))} minutes")
+            if was == "break":
+                self.show_notification("Focus", "Pomodoro set complete 🍅",
+                                       f"{f.plan['rounds']} rounds done today. Great work!", force=True)
+                island_bus().emit("focus_end", "pomodoro")
+        elif f.phase == "focus" and was == "break":
+            island_bus().emit("focus_start", f"{int(round(f.duration / 60))} minute focus")
+            self.show_notification("Focus", f"Back to focus · round {f.round} of {f.plan['rounds']} 🎯",
+                                   "Break's over. Do Not Disturb is on again.", force=True)
+        elif f.in_break and was == "focus" and not announce:
+            island_bus().emit("focus_end", "break")
+        self._wake_timer()
         self.update()
 
     # ── screen time ──────────────────────────────────────────────────────────
@@ -329,10 +382,15 @@ class TodayMixin:
     def _today_button_at(self, pos: QPoint, w: int) -> Optional[str]:
         pt = QPointF(pos)
         L = self._today_layout(w)
+        f = self._focus
         if L["focus_btn_a"].adjusted(-2, -2, 2, 2).contains(pt):
-            return "focus_more" if self._focus.active else "focus_25"
+            return "focus_more" if f.active else "focus_25"
+        if L["focus_btn_c"].adjusted(-2, -2, 2, 2).contains(pt):
+            if not f.active:
+                return "focus_50"
+            return "focus_skip" if f.pomodoro else None
         if L["focus_btn_b"].adjusted(-2, -2, 2, 2).contains(pt):
-            return "focus_stop" if self._focus.active else "focus_50"
+            return "focus_stop" if f.active else "focus_pomo"
         if any(i.get("done") for i in self._todos.items()) and L["todo_clear"].contains(pt):
             return "todo_clear"
         for it, r in self._today_rows(w):
@@ -350,6 +408,10 @@ class TodayMixin:
             self.focus_start(25)
         elif btn == "focus_50":
             self.focus_start(50)
+        elif btn == "focus_pomo":
+            self.focus_pomodoro()
+        elif btn == "focus_skip":
+            self.focus_skip()
         elif btn == "focus_more":
             self._focus.extend(5)
         elif btn == "focus_stop":
@@ -412,6 +474,7 @@ class TodayMixin:
 
     def _paint_today_focus(self, p: QPainter, theme: dict, L: Dict[str, QRectF]):
         f = self._focus
+        color = self.focus_color()
         cx, cy, rad = 50.0, 77.0, 24.0
         # track + progress ring
         p.setBrush(Qt.BrushStyle.NoBrush)
@@ -419,10 +482,18 @@ class TodayMixin:
         p.drawEllipse(QPointF(cx, cy), rad, rad)
         if f.active:
             span = -int(360 * 16 * max(0.002, 1.0 - f.progress()))
-            pen = QPen(FOCUS_COLOR, 4.0)
+            pen = QPen(color, 4.0)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             p.setPen(pen)
             p.drawArc(QRectF(cx - rad, cy - rad, rad * 2, rad * 2), 90 * 16, span)
+            if f.pomodoro:      # one dot per round under the ring
+                n = f.plan["rounds"]
+                for i in range(n):
+                    done = i < f.round - 1 or (i == f.round - 1 and f.in_break)
+                    p.setPen(Qt.PenStyle.NoPen)
+                    p.setBrush(color if done else QColor(255, 255, 255, 45))
+                    p.drawEllipse(QPointF(cx + (i - (n - 1) / 2.0) * 7.0, cy + rad + 7.5), 2.1, 2.1)
+                p.setBrush(Qt.BrushStyle.NoBrush)
             p.setFont(QFont("Segoe UI", 8.5, QFont.Weight.Bold))
             p.setPen(QColor(255, 255, 255))
             p.drawText(QRectF(cx - rad, cy - 9, rad * 2, 18), Qt.AlignmentFlag.AlignCenter, f.remaining_text())
@@ -438,11 +509,15 @@ class TodayMixin:
         p.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
         p.setPen(QColor(255, 255, 255))
         p.drawText(QRectF(86, 44, 112, 16), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                   "Focusing" if f.active else "Focus")
+                   ("Break ☕" if f.in_break else "Focusing") if f.active else "Focus")
         p.setFont(QFont("Segoe UI", 7))
         p.setPen(theme["text_secondary"])
-        if f.active:
+        if f.in_break:
+            sub = f"Round {f.round} of {f.plan['rounds']} done · rest"
+        elif f.active:
             sub = "Do Not Disturb on"
+            if f.pomodoro:
+                sub = f"Round {f.round}/{f.plan['rounds']} · DND on"
             if f.suppressed:
                 sub += f" · {f.suppressed} held"
         else:
@@ -451,11 +526,14 @@ class TodayMixin:
         p.drawText(QRectF(86, 60, 112, 16), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
                    fm.elidedText(sub, Qt.TextElideMode.ElideRight, 112))
         if f.active:
-            self._today_button(p, L["focus_btn_a"], "focus_more", "+5m", FOCUS_COLOR, False)
-            self._today_button(p, L["focus_btn_b"], "focus_stop", "Stop", FOCUS_COLOR, False)
+            self._today_button(p, L["focus_btn_a"], "focus_more", "+5m", color, False)
+            if f.pomodoro:
+                self._today_button(p, L["focus_btn_c"], "focus_skip", "Skip", color, False)
+            self._today_button(p, L["focus_btn_b"], "focus_stop", "Stop", color, False)
         else:
             self._today_button(p, L["focus_btn_a"], "focus_25", "25m", FOCUS_COLOR, True)
-            self._today_button(p, L["focus_btn_b"], "focus_50", "50m", FOCUS_COLOR, False)
+            self._today_button(p, L["focus_btn_c"], "focus_50", "50m", FOCUS_COLOR, False)
+            self._today_button(p, L["focus_btn_b"], "focus_pomo", "🍅", FOCUS_COLOR, False)
 
     def _paint_today_screen(self, p: QPainter, theme: dict, r: QRectF):
         total = self._screen_time.total_today()
@@ -576,15 +654,16 @@ class TodayMixin:
         cy = h / 2.0 + 1
         if self._focus.active:
             # left: time left · right: progress ring
+            color = self.focus_color()
             p.setFont(QFont("Segoe UI", 8, QFont.Weight.Bold))
-            p.setPen(FOCUS_COLOR)
-            p.drawText(QRectF(18, cy - 8, 48, 16), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
-                       self._focus.remaining_text())
+            p.setPen(color)
+            p.drawText(QRectF(18, cy - 8, 60, 16), Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignLeft,
+                       ("☕ " if self._focus.in_break else "") + self._focus.remaining_text())
             rx, rad = w - 30.0, 7.0
             p.setBrush(Qt.BrushStyle.NoBrush)
             p.setPen(QPen(QColor(255, 255, 255, 40), 2.2))
             p.drawEllipse(QPointF(rx, cy), rad, rad)
-            pen = QPen(FOCUS_COLOR, 2.2)
+            pen = QPen(color, 2.2)
             pen.setCapStyle(Qt.PenCapStyle.RoundCap)
             p.setPen(pen)
             p.drawArc(QRectF(rx - rad, cy - rad, rad * 2, rad * 2), 90 * 16,
