@@ -54,7 +54,7 @@ from typing import List, Optional, Tuple
 
 from PySide6.QtCore import QObject, QRect, QRectF, QSize, Qt, QTimer, QUrl, Signal
 from PySide6.QtGui import (QAction, QActionGroup, QDesktopServices, QGuiApplication, QImage,
-                           QPainter, QVector2D, QWindow)
+                           QPainter, QVector2D)
 from PySide6.QtWidgets import QApplication, QFileDialog, QMenu, QWidget
 
 import live_wallpaper_store as store
@@ -97,7 +97,8 @@ if _user32 is not None:
     _user32.SetLayeredWindowAttributes.argtypes = [wt.HWND, wt.COLORREF, ctypes.c_ubyte, wt.DWORD]
     _user32.SystemParametersInfoW.argtypes = [wt.UINT, wt.UINT, ctypes.c_void_p, wt.UINT]
 
-GWL_EXSTYLE = -20
+GWL_STYLE, GWL_EXSTYLE = -16, -20
+WS_CHILD, WS_POPUP, WS_CAPTION, WS_THICKFRAME = 0x40000000, 0x80000000, 0x00C00000, 0x00040000
 WS_EX_TOOLWINDOW, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE = 0x80, 0x40000, 0x80000, 0x08000000
 HWND_TOP, HWND_BOTTOM = 0, 1
 SWP_NOACTIVATE, SWP_SHOWWINDOW, SWP_FRAMECHANGED = 0x0010, 0x0040, 0x0020
@@ -229,14 +230,21 @@ def _refresh_static_wallpaper():
 
 
 def _attach(widget: QWidget, host: Tuple[int, int, bool], rect: Tuple[int, int, int, int]) -> int:
-    """Makes `widget` a child of the wallpaper layer covering `rect` (screen pixels)."""
+    """Makes `widget` a child of the wallpaper layer covering `rect` (screen pixels).
+
+    Done with plain Win32 calls on purpose: wrapping the desktop window in a Qt
+    "foreign" QWindow makes it a top-level window Qt tries to close on quit,
+    which can't succeed, so Qt would cancel every quit and the app would keep
+    running in the background.
+    """
     parent, _after, layered = host
     widget.setAttribute(Qt.WidgetAttribute.WA_NativeWindow)
+    dpr = widget.devicePixelRatioF() or 1.0
+    widget.resize(round((rect[2] - rect[0]) / dpr), round((rect[3] - rect[1]) / dpr))
     hwnd = int(widget.winId())
-    # Reparent through Qt so it keeps tracking the window; it sets WS_CHILD itself.
-    foreign = QWindow.fromWinId(parent)
-    widget._lw_foreign_parent = foreign            # keep the wrapper alive
-    widget.windowHandle().setParent(foreign)
+    style = _user32.GetWindowLongPtrW(hwnd, GWL_STYLE)
+    style = (style & ~(WS_POPUP | WS_CAPTION | WS_THICKFRAME)) | WS_CHILD
+    _user32.SetWindowLongPtrW(hwnd, GWL_STYLE, style)
     ex = _user32.GetWindowLongPtrW(hwnd, GWL_EXSTYLE)
     ex = (ex & ~(WS_EX_TOOLWINDOW | WS_EX_APPWINDOW)) | WS_EX_NOACTIVATE
     if layered:   # 24H2's Progman has no redirection surface; children must be layered to show
@@ -244,11 +252,7 @@ def _attach(widget: QWidget, host: Tuple[int, int, bool], rect: Tuple[int, int, 
     _user32.SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex)
     if layered:
         _user32.SetLayeredWindowAttributes(hwnd, 0, 255, 0x2)
-    r = wt.RECT(*rect)
-    _user32.MapWindowPoints(None, parent, ctypes.byref(r), 2)
-    dpr = widget.devicePixelRatioF() or 1.0
-    widget.setGeometry(QRect(round(r.left / dpr), round(r.top / dpr),
-                             round((r.right - r.left) / dpr), round((r.bottom - r.top) / dpr)))
+    _user32.SetParent(hwnd, parent)
     widget.show()
     _place(hwnd, host, rect)                         # exact pixels + z-order under the icons
     return hwnd
@@ -259,6 +263,31 @@ def _place(hwnd: int, host: Tuple[int, int, bool], rect: Tuple[int, int, int, in
     _user32.MapWindowPoints(None, host[0], ctypes.byref(r), 2)
     _user32.SetWindowPos(hwnd, host[1], r.left, r.top, r.right - r.left, r.bottom - r.top,
                          SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED)
+    _sink_wallpaper_layers(host, [hwnd])
+
+
+def _layers_above(host: Tuple[int, int, bool], hwnds: List[int]) -> List[int]:
+    """24H2: Explorer (or a vendor wallpaper app such as ASUS Aura) recreates its
+    wallpaper WorkerW right under the icons, above our windows, hiding them.
+    Returns every such WorkerW that sits above one of our windows."""
+    if not host[2] or not hwnds:
+        return []
+    _user32.GetWindow.restype = wt.HWND
+    ours, above, seen_ours = set(hwnds), [], 0
+    child = _user32.GetWindow(host[0], 5)                 # GW_CHILD: topmost child first
+    while child and seen_ours < len(ours):
+        if int(child) in ours:
+            seen_ours += 1
+        elif _class_name(child) == "WorkerW":
+            above.append(int(child))
+        child = _user32.GetWindow(child, 2)               # GW_HWNDNEXT
+    return above if seen_ours else []
+
+
+def _sink_wallpaper_layers(host: Tuple[int, int, bool], hwnds: List[int]):
+    """Moves those WorkerW windows below every other child of Progman."""
+    for ww in _layers_above(host, hwnds):
+        _user32.SetWindowPos(ww, HWND_BOTTOM, 0, 0, 0, 0, 0x0001 | 0x0002 | SWP_NOACTIVATE)
 
 
 def _rect_of(hwnd: int) -> Tuple[int, int, int, int]:
@@ -536,11 +565,13 @@ class _Canvas(QWidget):
 
     def __init__(self):
         super().__init__()
-        self.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.Tool
-                            | Qt.WindowType.WindowDoesNotAcceptFocus)
+        # No window flags on purpose: Frameless / Tool / no-focus windows don't show up
+        # once moved into Progman. As a WS_CHILD it gets no taskbar button or focus anyway.
         self.setAttribute(Qt.WidgetAttribute.WA_OpaquePaintEvent)
         self.setAttribute(Qt.WidgetAttribute.WA_NoSystemBackground)
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        # No WA_TransparentForMouseEvents: on a window it makes Qt draw through
+        # UpdateLayeredWindow, which shows nothing inside Progman. Clicks never
+        # reach us anyway: the icon view above covers the whole desktop.
         self.image: Optional[QImage] = None
         self.flipped = False
         self.fit = "fill"
@@ -888,7 +919,7 @@ class LiveWallpaperManager(QObject):
 
         self._tick_timer = QTimer(self)                  # auto-pause, Explorer restarts, JARVIS changes
         self._tick_timer.timeout.connect(self._tick)
-        self._tick_timer.start(2000)
+        self._tick_timer.start(1000)
         self._rotate_timer = QTimer(self)
         self._rotate_timer.timeout.connect(lambda: self.next_wallpaper())
         self._rebuild_timer = QTimer(self)               # monitors plugged in / out, DPI changes
@@ -953,6 +984,7 @@ class LiveWallpaperManager(QObject):
                 print(f"[live_wallpaper] could not start on monitor {i + 1}: {e}")
         self._update_rotation()
         self._tick()
+        QTimer.singleShot(1500, self._tick)              # Explorer may rebuild its layer just after
 
     def _update_rotation(self):
         mins = int(self.cfg["rotate_minutes"])
@@ -1042,6 +1074,7 @@ class LiveWallpaperManager(QObject):
         for s in self.surfaces:                          # Explorer or Qt moved us
             if _rect_of(s.hwnd) != tuple(s.rect):
                 _place(s.hwnd, self._host, s.rect)
+        _sink_wallpaper_layers(self._host, [s.hwnd for s in self.surfaces])   # wallpaper put over ours
 
         global_pause = self.cfg["paused"] or (self.cfg["pause_battery"] and _on_battery())
         covered = _covered_monitors() if (self.cfg["pause_covered"] and not global_pause) else set()
